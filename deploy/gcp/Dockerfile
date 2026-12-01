@@ -1,0 +1,22 @@
+FROM rust:1.83-slim AS builder
+WORKDIR /app
+COPY Cargo.toml Cargo.lock* ./
+COPY crates/aether-proto ./crates/aether-proto
+COPY crates/aether-nat ./crates/aether-nat
+COPY crates/aether-signaling ./crates/aether-signaling
+
+# Stub other workspace members so cargo builds aether-signaling cleanly
+RUN mkdir -p crates/aether-host/src crates/aether-client/src && \
+    echo '[package]\nname="aether-host"\nversion="0.1.0"\nedition="2021"' > crates/aether-host/Cargo.toml && \
+    echo 'pub fn stub() {}' > crates/aether-host/src/lib.rs && \
+    echo '[package]\nname="aether-client"\nversion="0.1.0"\nedition="2021"' > crates/aether-client/Cargo.toml && \
+    echo 'pub fn stub() {}' > crates/aether-client/src/lib.rs && \
+    cargo build --release -p aether-signaling
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /app/target/release/aether-signaling /usr/local/bin/aether-signaling
+EXPOSE 8443/tcp 3478/udp
+ENV AETHER_SIGNAL_ADDR=0.0.0.0:8443
+ENV AETHER_STUN_ADDR=0.0.0.0:3478
+CMD ["aether-signaling"]

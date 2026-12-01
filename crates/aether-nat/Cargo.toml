@@ -1,0 +1,17 @@
+[package]
+name = "aether-nat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aether-proto = { path = "../aether-proto" }
+anyhow.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+tracing.workspace = true
+rand.workspace = true
+igd-next = { version = "0.15", features = ["aio_tokio"] }

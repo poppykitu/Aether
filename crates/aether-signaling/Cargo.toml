@@ -1,0 +1,23 @@
+[package]
+name = "aether-signaling"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aether-proto = { path = "../aether-proto" }
+aether-nat = { path = "../aether-nat" }
+anyhow.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+axum = { version = "0.7", features = ["ws"] }
+futures-util = "0.3"
+dashmap = "6.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+[dev-dependencies]
+tokio-tungstenite = "0.24"

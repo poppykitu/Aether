@@ -1,0 +1,21 @@
+pub mod permissions;
+
+use aether_proto::{DisplayMode, InputEvent, StreamConfig};
+use anyhow::Result;
+
+/// Abstraction over the Windows Virtual Display Driver (IddCx / SudoVDA-style).
+pub trait VirtualDisplayDriver: Send + Sync {
+    fn attach_display(&self, config: &StreamConfig) -> Result<u32>;
+    fn detach_display(&self, display_id: u32) -> Result<()>;
+    fn set_physical_monitors_enabled(&self, enabled: bool) -> Result<()>;
+}
+
+/// Abstraction over Windows input & controller emulation (ViGEmBus + Phase 2 GIP Xbox Series X|S).
+pub trait HostInputSink: Send + Sync {
+    fn inject_input(&self, event: InputEvent) -> Result<()>;
+}
+
+/// Abstraction over App Launcher on the target display (Apollo-style).
+pub trait AppLauncher: Send + Sync {
+    fn launch_on_display(&self, app_id: &str, display_mode: DisplayMode) -> Result<()>;
+}

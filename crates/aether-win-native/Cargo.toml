@@ -1,0 +1,11 @@
+[package]
+name = "aether-win-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+cmake = "0.1"
+
+[dependencies]
+thiserror.workspace = true

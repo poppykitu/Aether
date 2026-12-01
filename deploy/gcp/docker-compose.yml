@@ -1,0 +1,13 @@
+services:
+  aether-signaling:
+    build:
+      context: ../..
+      dockerfile: deploy/gcp/Dockerfile
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - RUST_LOG=info
+      - AETHER_SIGNAL_ADDR=0.0.0.0:8443
+      - AETHER_STUN_ADDR=0.0.0.0:3478
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
+      - AETHER_DEV_MODE=${AETHER_DEV_MODE:-0}

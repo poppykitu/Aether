@@ -1,0 +1,5 @@
+target/
+.gitnexus/
+node_modules/
+*.log
+.DS_Store
