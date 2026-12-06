@@ -1,4 +1,5 @@
-use aether_nat::stun::{build_stun_binding_response, IceCandidate};
+use aether_nat::signaling_client::{DeviceRecord, SignalMsg};
+use aether_nat::stun::build_stun_binding_response;
 use aether_proto::ClientPermissions;
 use axum::{
     extract::{
@@ -9,21 +10,57 @@ use axum::{
     routing::get,
     Router,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use dashmap::DashMap;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::{net::SocketAddr, sync::Arc};
+use sha2::{Digest, Sha256};
+use std::{
+    net::SocketAddr,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio::{net::UdpSocket, sync::mpsc};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeviceRecord {
-    pub device_id: String,
-    pub device_name: String,
-    pub owner_sub: String,
-    pub is_host: bool,
-    pub noise_public_key_b64: String,
+const PAIR_QR_TTL_SECS: u64 = 120;
+const DEVICE_TOKEN_TTL_SECS: u64 = 90 * 24 * 3600;
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        let digest = Sha256::digest(key);
+        k[..32].copy_from_slice(&digest);
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= k[i];
+        opad[i] ^= k[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(data);
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    outer.finalize().into()
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,52 +71,25 @@ pub struct InviteRecord {
     pub permissions: ClientPermissions,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type")]
-pub enum SignalMsg {
-    /// Client/Host authenticates on WebSocket connect
-    Register {
-        google_id_token: String,
-        device_id: String,
-        device_name: String,
-        is_host: bool,
-        noise_public_key_b64: String,
-    },
-    Registered {
-        user_sub: String,
-        devices: Vec<DeviceRecord>,
-    },
-    CreateInvite {
-        host_device_id: String,
-        permissions: ClientPermissions,
-    },
-    InviteCreated {
-        invite_code: String,
-    },
-    ConnectRequest {
-        target_device_id: String,
-        invite_code: Option<String>,
-        session_id: u32,
-        candidates: Vec<IceCandidate>,
-    },
-    IncomingConnect {
-        from_device_id: String,
-        from_user_sub: String,
-        permissions: ClientPermissions,
-        session_id: u32,
-        candidates: Vec<IceCandidate>,
-        noise_public_key_b64: String,
-    },
-    ConnectAnswer {
-        target_device_id: String,
-        session_id: u32,
-        accepted: bool,
-        candidates: Vec<IceCandidate>,
-        noise_public_key_b64: String,
-    },
-    Error {
-        message: String,
-    },
+#[derive(Debug, Clone)]
+struct PairRecord {
+    host_device_id: String,
+    host_owner_sub: String,
+    expires_at_unix: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct DeviceTokenPayload {
+    sub: String,
+    dev: String,
+    exp: u64,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 struct PeerConn {
@@ -91,12 +101,49 @@ struct PeerConn {
 struct AppState {
     peers: Arc<DashMap<String, PeerConn>>,
     invites: Arc<DashMap<String, InviteRecord>>,
+    pair_tokens: Arc<DashMap<String, PairRecord>>,
+    auth_secret: Arc<Vec<u8>>,
     dev_mode: bool,
     http: reqwest::Client,
 }
 
 impl AppState {
-    async fn verify_google_token(&self, token: &str) -> anyhow::Result<String> {
+    fn mint_device_token(&self, user_sub: &str, device_id: &str) -> String {
+        let payload = DeviceTokenPayload {
+            sub: user_sub.to_string(),
+            dev: device_id.to_string(),
+            exp: unix_now() + DEVICE_TOKEN_TTL_SECS,
+        };
+        let payload_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap_or_default());
+        let sig = hmac_sha256(&self.auth_secret, payload_b64.as_bytes());
+        let sig_b64 = URL_SAFE_NO_PAD.encode(sig);
+        format!("aether_dev:{payload_b64}.{sig_b64}")
+    }
+
+    fn verify_device_token(&self, token: &str) -> anyhow::Result<String> {
+        let rest = token
+            .strip_prefix("aether_dev:")
+            .ok_or_else(|| anyhow::anyhow!("invalid device token prefix"))?;
+        let (payload_b64, sig_b64) = rest
+            .split_once('.')
+            .ok_or_else(|| anyhow::anyhow!("malformed device token"))?;
+        let sig = URL_SAFE_NO_PAD.decode(sig_b64)?;
+        let expected = hmac_sha256(&self.auth_secret, payload_b64.as_bytes());
+        if !ct_eq(&sig, &expected) {
+            anyhow::bail!("device token signature mismatch");
+        }
+        let payload_bytes = URL_SAFE_NO_PAD.decode(payload_b64)?;
+        let payload: DeviceTokenPayload = serde_json::from_slice(&payload_bytes)?;
+        if payload.exp < unix_now() {
+            anyhow::bail!("device token expired");
+        }
+        Ok(payload.sub)
+    }
+
+    async fn verify_auth_token(&self, token: &str) -> anyhow::Result<String> {
+        if token.starts_with("aether_dev:") {
+            return self.verify_device_token(token);
+        }
         if self.dev_mode {
             // In dev mode, token format "dev:<sub_id>" or any string maps to a deterministic sub
             return Ok(token.strip_prefix("dev:").unwrap_or(token).to_string());
@@ -116,12 +163,28 @@ impl AppState {
             .json()
             .await?;
 
-        if let Ok(expected_aud) = std::env::var("GOOGLE_CLIENT_ID") {
-            if resp.aud.as_deref() != Some(&expected_aud) {
-                anyhow::bail!("Google token audience mismatch");
+        if let Ok(expected_auds) = std::env::var("GOOGLE_CLIENT_ID") {
+            let allowed: Vec<&str> = expected_auds
+                .split(',')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !allowed.is_empty() {
+                let aud = resp.aud.as_deref().unwrap_or("");
+                if !allowed.contains(&aud) {
+                    anyhow::bail!("Google token audience mismatch");
+                }
             }
         }
         Ok(resp.sub)
+    }
+
+    fn devices_for_owner(&self, owner_sub: &str) -> Vec<DeviceRecord> {
+        self.peers
+            .iter()
+            .filter(|p| p.record.owner_sub == owner_sub)
+            .map(|p| p.record.clone())
+            .collect()
     }
 }
 
@@ -139,9 +202,20 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "0.0.0.0:3478".into())
         .parse()?;
 
+    let auth_secret = match std::env::var("AETHER_AUTH_SECRET") {
+        Ok(s) if !s.is_empty() => s.into_bytes(),
+        _ => {
+            let random_key: [u8; 32] = rand::random();
+            warn!("AETHER_AUTH_SECRET not set; generated ephemeral HMAC key for this run");
+            random_key.to_vec()
+        }
+    };
+
     let state = AppState {
         peers: Arc::new(DashMap::new()),
         invites: Arc::new(DashMap::new()),
+        pair_tokens: Arc::new(DashMap::new()),
+        auth_secret: Arc::new(auth_secret),
         dev_mode,
         http: reqwest::Client::new(),
     };
@@ -169,7 +243,7 @@ async fn run_stun_server(addr: SocketAddr) {
         warn!("Failed to bind STUN UDP socket on {addr}");
         return;
     };
-    let mut buf = [0u8; 512];
+    let mut buf = [0u8; 2048];
     loop {
         if let Ok((len, peer)) = sock.recv_from(&mut buf).await {
             if len >= 20 && buf[0] == 0x00 && buf[1] == 0x01 {
@@ -220,7 +294,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 device_name,
                 is_host,
                 noise_public_key_b64,
-            } => match state.verify_google_token(&google_id_token).await {
+            } => match state.verify_auth_token(&google_id_token).await {
                 Ok(sub) => {
                     let record = DeviceRecord {
                         device_id: device_id.clone(),
@@ -238,13 +312,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     );
                     current_device_id = Some(device_id);
 
-                    let devices: Vec<DeviceRecord> = state
-                        .peers
-                        .iter()
-                        .filter(|p| p.record.owner_sub == sub)
-                        .map(|p| p.record.clone())
-                        .collect();
-
+                    let devices = state.devices_for_owner(&sub);
                     let _ = tx.send(SignalMsg::Registered {
                         user_sub: sub,
                         devices,
@@ -256,6 +324,95 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     });
                 }
             },
+            SignalMsg::CreatePairQr { host_device_id } => {
+                let Some(ref caller_id) = current_device_id else {
+                    let _ = tx.send(SignalMsg::Error {
+                        message: "must register before creating pair QR".into(),
+                    });
+                    continue;
+                };
+                if caller_id != &host_device_id {
+                    let _ = tx.send(SignalMsg::Error {
+                        message: "host_device_id mismatch".into(),
+                    });
+                    continue;
+                }
+                let Some(peer) = state.peers.get(&host_device_id) else {
+                    continue;
+                };
+                let pair_token = format!("qr_{}", Uuid::new_v4().simple());
+                state.pair_tokens.insert(
+                    pair_token.clone(),
+                    PairRecord {
+                        host_device_id,
+                        host_owner_sub: peer.record.owner_sub.clone(),
+                        expires_at_unix: unix_now() + PAIR_QR_TTL_SECS,
+                    },
+                );
+                let _ = tx.send(SignalMsg::PairQrCreated {
+                    pair_token,
+                    expires_in_secs: PAIR_QR_TTL_SECS,
+                });
+            }
+            SignalMsg::ClaimPairQr {
+                pair_token,
+                device_id,
+                device_name,
+                noise_public_key_b64,
+            } => {
+                let Some((_, pair)) = state.pair_tokens.remove(&pair_token) else {
+                    let _ = tx.send(SignalMsg::Error {
+                        message: "invalid or already used pair QR token".into(),
+                    });
+                    continue;
+                };
+                if pair.expires_at_unix < unix_now() {
+                    let _ = tx.send(SignalMsg::Error {
+                        message: "pair QR token expired".into(),
+                    });
+                    continue;
+                }
+                let device_token = state.mint_device_token(&pair.host_owner_sub, &device_id);
+                let record = DeviceRecord {
+                    device_id: device_id.clone(),
+                    device_name: device_name.clone(),
+                    owner_sub: pair.host_owner_sub.clone(),
+                    is_host: false,
+                    noise_public_key_b64,
+                };
+                state.peers.insert(
+                    device_id.clone(),
+                    PeerConn {
+                        record,
+                        tx: tx.clone(),
+                    },
+                );
+                current_device_id = Some(device_id.clone());
+
+                let devices = state.devices_for_owner(&pair.host_owner_sub);
+                let _ = tx.send(SignalMsg::PairClaimed {
+                    device_token,
+                    user_sub: pair.host_owner_sub.clone(),
+                    host_device_id: pair.host_device_id.clone(),
+                    devices,
+                });
+
+                if let Some(host_peer) = state.peers.get(&pair.host_device_id) {
+                    let _ = host_peer.tx.send(SignalMsg::PeerPaired {
+                        device_id,
+                        device_name,
+                    });
+                }
+            }
+            SignalMsg::ListDevices => {
+                let Some(ref caller_id) = current_device_id else {
+                    continue;
+                };
+                if let Some(caller) = state.peers.get(caller_id) {
+                    let devices = state.devices_for_owner(&caller.record.owner_sub);
+                    let _ = tx.send(SignalMsg::DevicesUpdated { devices });
+                }
+            }
             SignalMsg::CreateInvite {
                 host_device_id,
                 permissions,
@@ -279,6 +436,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 invite_code,
                 session_id,
                 candidates,
+                profile,
             } => {
                 let Some(ref caller_id) = current_device_id else {
                     continue;
@@ -314,6 +472,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             session_id,
                             candidates,
                             noise_public_key_b64: caller.record.noise_public_key_b64.clone(),
+                            profile,
                         });
                     }
                     None => {
@@ -329,6 +488,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 accepted,
                 candidates,
                 noise_public_key_b64,
+                profile,
             } => {
                 if let Some(target) = state.peers.get(&target_device_id) {
                     let _ = target.tx.send(SignalMsg::ConnectAnswer {
@@ -337,6 +497,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         accepted,
                         candidates,
                         noise_public_key_b64,
+                        profile,
                     });
                 }
             }
@@ -359,6 +520,8 @@ mod tests {
         let state = AppState {
             peers: Arc::new(DashMap::new()),
             invites: Arc::new(DashMap::new()),
+            pair_tokens: Arc::new(DashMap::new()),
+            auth_secret: Arc::new(b"test-secret-key-32-bytes-long!!!".to_vec()),
             dev_mode: true,
             http: reqwest::Client::new(),
         };
@@ -436,6 +599,7 @@ mod tests {
                     invite_code: None,
                     session_id: 101,
                     candidates: vec![],
+                    profile: None,
                 })
                 .unwrap()
                 .into(),
@@ -473,6 +637,7 @@ mod tests {
                     invite_code: Some(invite_code),
                     session_id: 202,
                     candidates: vec![],
+                    profile: None,
                 })
                 .unwrap()
                 .into(),
@@ -491,6 +656,129 @@ mod tests {
                 assert_eq!(session_id, 202);
             }
             other => panic!("expected IncomingConnect, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn qr_pairing_and_device_token_reconnect() {
+        let addr = spawn_test_server().await;
+        let url = format!("ws://{addr}/ws");
+
+        let (mut host_ws, _) = connect_async(&url).await.unwrap();
+        host_ws
+            .send(WsMsg::Text(
+                serde_json::to_string(&SignalMsg::Register {
+                    google_id_token: "dev:alice".into(),
+                    device_id: "host-pc".into(),
+                    device_name: "Alice-PC".into(),
+                    is_host: true,
+                    noise_public_key_b64: "host_pub".into(),
+                })
+                .unwrap()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        assert!(matches!(
+            recv_signal(&mut host_ws).await,
+            SignalMsg::Registered { user_sub, .. } if user_sub == "alice"
+        ));
+
+        // Host creates QR pair token
+        host_ws
+            .send(WsMsg::Text(
+                serde_json::to_string(&SignalMsg::CreatePairQr {
+                    host_device_id: "host-pc".into(),
+                })
+                .unwrap()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        let pair_token = match recv_signal(&mut host_ws).await {
+            SignalMsg::PairQrCreated { pair_token, .. } => pair_token,
+            other => panic!("expected PairQrCreated, got {other:?}"),
+        };
+
+        // Android scans & claims QR
+        let (mut android_ws, _) = connect_async(&url).await.unwrap();
+        android_ws
+            .send(WsMsg::Text(
+                serde_json::to_string(&SignalMsg::ClaimPairQr {
+                    pair_token: pair_token.clone(),
+                    device_id: "pixel-9".into(),
+                    device_name: "Pixel 9".into(),
+                    noise_public_key_b64: "android_pub".into(),
+                })
+                .unwrap()
+                .into(),
+            ))
+            .await
+            .unwrap();
+
+        let device_token = match recv_signal(&mut android_ws).await {
+            SignalMsg::PairClaimed {
+                device_token,
+                user_sub,
+                host_device_id,
+                ..
+            } => {
+                assert_eq!(user_sub, "alice");
+                assert_eq!(host_device_id, "host-pc");
+                device_token
+            }
+            other => panic!("expected PairClaimed, got {other:?}"),
+        };
+
+        // Host receives live PeerPaired notification
+        assert!(matches!(
+            recv_signal(&mut host_ws).await,
+            SignalMsg::PeerPaired { device_id, .. } if device_id == "pixel-9"
+        ));
+
+        // Reusing the same QR token fails
+        let (mut reuse_ws, _) = connect_async(&url).await.unwrap();
+        reuse_ws
+            .send(WsMsg::Text(
+                serde_json::to_string(&SignalMsg::ClaimPairQr {
+                    pair_token,
+                    device_id: "evil-phone".into(),
+                    device_name: "Evil".into(),
+                    noise_public_key_b64: "".into(),
+                })
+                .unwrap()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        assert!(matches!(
+            recv_signal(&mut reuse_ws).await,
+            SignalMsg::Error { .. }
+        ));
+
+        // Android reconnects later using the issued HMAC device_token
+        drop(android_ws);
+        let (mut android_ws2, _) = connect_async(&url).await.unwrap();
+        android_ws2
+            .send(WsMsg::Text(
+                serde_json::to_string(&SignalMsg::Register {
+                    google_id_token: device_token,
+                    device_id: "pixel-9".into(),
+                    device_name: "Pixel 9".into(),
+                    is_host: false,
+                    noise_public_key_b64: "android_pub".into(),
+                })
+                .unwrap()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        match recv_signal(&mut android_ws2).await {
+            SignalMsg::Registered { user_sub, devices } => {
+                assert_eq!(user_sub, "alice");
+                assert!(devices.iter().any(|d| d.device_id == "host-pc"));
+            }
+            other => panic!("expected Registered, got {other:?}"),
         }
     }
 }

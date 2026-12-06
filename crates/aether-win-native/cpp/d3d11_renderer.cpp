@@ -8,11 +8,13 @@
 #include <mferror.h>
 #include <strmif.h>
 #include <codecapi.h>
+#include <hidsdi.h>
 #include <wrl/client.h>
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
 #include <deque>
+#include <vector>
 
 using Microsoft::WRL::ComPtr;
 
@@ -90,14 +92,14 @@ static LRESULT CALLBACK aether_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 set_mouse_lock(ctx, false);
                 break;
             case WM_INPUT: {
-                if (!ctx->mouse_locked) break;
                 UINT sz = 0;
                 GetRawInputData(reinterpret_cast<HRAWINPUT>(lp), RID_INPUT, nullptr, &sz, sizeof(RAWINPUTHEADER));
-                if (sz > 0 && sz <= 256) {
-                    BYTE raw_buf[256];
-                    if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lp), RID_INPUT, raw_buf, &sz, sizeof(RAWINPUTHEADER)) == sz) {
-                        auto* raw = reinterpret_cast<RAWINPUT*>(raw_buf);
-                        if (raw->header.dwType == RIM_TYPEMOUSE && (raw->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0) {
+                if (sz > 0 && sz <= 4096) {
+                    std::vector<BYTE> raw_buf(sz);
+                    if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lp), RID_INPUT, raw_buf.data(), &sz, sizeof(RAWINPUTHEADER)) == sz) {
+                        auto* raw = reinterpret_cast<RAWINPUT*>(raw_buf.data());
+                        if (raw->header.dwType == RIM_TYPEMOUSE && ctx->mouse_locked &&
+                            (raw->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0) {
                             LONG dx = raw->data.mouse.lLastX;
                             LONG dy = raw->data.mouse.lLastY;
                             if (dx != 0 || dy != 0) {
@@ -106,6 +108,102 @@ static LRESULT CALLBACK aether_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                                 ev.x = dx;
                                 ev.y = dy;
                                 ctx->input_queue.push_back(ev);
+                            }
+                        } else if (raw->header.dwType == RIM_TYPEHID && raw->data.hid.dwSizeHid > 0) {
+                            UINT prep_sz = 0;
+                            GetRawInputDeviceInfoA(raw->header.hDevice, RIDI_PREPARSEDDATA, nullptr, &prep_sz);
+                            if (prep_sz > 0 && prep_sz <= 65536) {
+                                std::vector<BYTE> prep_buf(prep_sz);
+                                if (GetRawInputDeviceInfoA(raw->header.hDevice, RIDI_PREPARSEDDATA, prep_buf.data(), &prep_sz) == prep_sz) {
+                                    auto* prep = reinterpret_cast<PHIDP_PREPARSED_DATA>(prep_buf.data());
+                                    HIDP_CAPS caps{};
+                                    if (HidP_GetCaps(prep, &caps) == HIDP_STATUS_SUCCESS &&
+                                        caps.UsagePage == 0x01 && (caps.Usage == 0x05 || caps.Usage == 0x04)) {
+                                        static bool logged_hid = false;
+                                        if (!logged_hid) {
+                                            logged_hid = true;
+                                            std::fprintf(stderr, "[aether-client-hid] Gamepad HID connected! usage=%u:%u btns=%u vals=%u\n",
+                                                         caps.UsagePage, caps.Usage, caps.NumberInputButtonCaps, caps.NumberInputValueCaps);
+                                        }
+                                        AetherClientInputEvent ev{};
+                                        ev.kind = 6; // Gamepad
+                                        const PCHAR rep = reinterpret_cast<PCHAR>(raw->data.hid.bRawData);
+                                        const ULONG rep_len = raw->data.hid.dwSizeHid;
+
+                                        USAGE usages[32]{};
+                                        ULONG usage_cnt = 32;
+                                        if (HidP_GetUsages(HidP_Input, 0x09, 0, usages, &usage_cnt, prep, rep, rep_len) == HIDP_STATUS_SUCCESS) {
+                                            for (ULONG u = 0; u < usage_cnt; ++u) {
+                                                switch (usages[u]) {
+                                                    case 1:  ev.gp_buttons |= 0x1000; break; // A
+                                                    case 2:  ev.gp_buttons |= 0x2000; break; // B
+                                                    case 3:  ev.gp_buttons |= 0x4000; break; // X (or 4 on Xbox BLE)
+                                                    case 4:  ev.gp_buttons |= 0x4000; break; // X
+                                                    case 5:  ev.gp_buttons |= 0x8000; break; // Y
+                                                    case 7:  ev.gp_buttons |= 0x0100; break; // LB
+                                                    case 8:  ev.gp_buttons |= 0x0200; break; // RB
+                                                    case 11: ev.gp_buttons |= 0x0020; break; // View/Back
+                                                    case 12: ev.gp_buttons |= 0x0010; break; // Menu/Start
+                                                    case 13: ev.gp_buttons |= 0x0400; break; // Xbox Guide
+                                                    case 14: ev.gp_buttons |= 0x0040; break; // L3
+                                                    case 15: ev.gp_buttons |= 0x0080; break; // R3
+                                                    default: break;
+                                                }
+                                            }
+                                        }
+                                        // Also check Consumer Control page (0x0C) for Xbox Guide / AC Home (0x0223)
+                                        USAGE c_usages[8]{};
+                                        ULONG c_cnt = 8;
+                                        if (HidP_GetUsages(HidP_Input, 0x0C, 0, c_usages, &c_cnt, prep, rep, rep_len) == HIDP_STATUS_SUCCESS) {
+                                            for (ULONG u = 0; u < c_cnt; ++u) {
+                                                if (c_usages[u] == 0x0223) {
+                                                    ev.gp_buttons |= 0x0400; // Xbox Guide
+                                                }
+                                            }
+                                        }
+
+                                        USHORT vcnt = caps.NumberInputValueCaps;
+                                        std::vector<HIDP_VALUE_CAPS> vcaps(vcnt);
+                                        if (vcnt > 0 && HidP_GetValueCaps(HidP_Input, vcaps.data(), &vcnt, prep) == HIDP_STATUS_SUCCESS) {
+                                            for (USHORT i = 0; i < vcnt; ++i) {
+                                                ULONG val = 0;
+                                                USAGE usage = vcaps[i].IsRange ? vcaps[i].Range.UsageMin : vcaps[i].NotRange.Usage;
+                                                if (HidP_GetUsageValue(HidP_Input, vcaps[i].UsagePage, vcaps[i].LinkCollection,
+                                                                       usage, &val, prep, rep, rep_len) == HIDP_STATUS_SUCCESS) {
+                                                    LONG lmin = vcaps[i].LogicalMin;
+                                                    LONG lmax = vcaps[i].LogicalMax;
+                                                    if (lmax <= lmin) continue;
+                                                    double norm = static_cast<double>(static_cast<LONG>(val) - lmin) / static_cast<double>(lmax - lmin);
+                                                    int16_t axis = static_cast<int16_t>(std::clamp((norm * 2.0 - 1.0) * 32767.0, -32768.0, 32767.0));
+                                                    if (vcaps[i].UsagePage == 0x01) {
+                                                        switch (usage) {
+                                                            case 0x30: ev.gp_lx = axis; break;
+                                                            case 0x31: ev.gp_ly = (axis == -32768) ? 32767 : -axis; break;
+                                                            case 0x32: ev.gp_rx = axis; break;
+                                                            case 0x33: ev.gp_rx = axis; break;
+                                                            case 0x34: ev.gp_ry = (axis == -32768) ? 32767 : -axis; break;
+                                                            case 0x35: ev.gp_ry = (axis == -32768) ? 32767 : -axis; break;
+                                                            case 0x39: { // Hat switch D-pad
+                                                                LONG hat = static_cast<LONG>(val) - lmin;
+                                                                if (hat == 0 || hat == 1 || hat == 7) ev.gp_buttons |= 0x0001; // Up
+                                                                if (hat == 1 || hat == 2 || hat == 3) ev.gp_buttons |= 0x0008; // Right
+                                                                if (hat == 3 || hat == 4 || hat == 5) ev.gp_buttons |= 0x0002; // Down
+                                                                if (hat == 5 || hat == 6 || hat == 7) ev.gp_buttons |= 0x0004; // Left
+                                                                break;
+                                                            }
+                                                            default: break;
+                                                        }
+                                                    } else if (vcaps[i].UsagePage == 0x02) {
+                                                        uint16_t trig = static_cast<uint16_t>(std::clamp(norm * 255.0, 0.0, 255.0));
+                                                        if (usage == 0xC5) ev.gp_lt = trig;      // Brake = LT
+                                                        else if (usage == 0xC4) ev.gp_rt = trig; // Accelerator = RT
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        ctx->input_queue.push_back(ev);
+                                    }
+                                }
                             }
                         }
                     }
@@ -231,6 +329,11 @@ static bool ensure_video_processor(AetherRendererCtx* ctx, uint32_t in_w, uint32
 
 extern "C" {
 
+void aether_client_screen_size(uint32_t* out_w, uint32_t* out_h) {
+    if (out_w) *out_w = static_cast<uint32_t>(GetSystemMetrics(SM_CXSCREEN));
+    if (out_h) *out_h = static_cast<uint32_t>(GetSystemMetrics(SM_CYSCREEN));
+}
+
 bool aether_decoder_is_supported(AetherCodec codec) {
     MFStartup(MF_VERSION);
     MFT_REGISTER_TYPE_INFO in_info{ MFMediaType_Video, dec_subtype(codec) };
@@ -276,13 +379,12 @@ AetherRendererCtx* aether_renderer_create(const char* title, uint32_t width, uin
     SetWindowLongPtrA(ctx->hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ctx));
     SetWindowTextA(ctx->hwnd, "Aether Stream (LAN) [Press F8 for FPS Mouse Lock]");
 
-    // Register Raw Input Mouse for relative FPS camera look
-    RAWINPUTDEVICE rid{};
-    rid.usUsagePage = 0x01;
-    rid.usUsage = 0x02;
-    rid.dwFlags = 0;
-    rid.hwndTarget = ctx->hwnd;
-    RegisterRawInputDevices(&rid, 1, sizeof(rid));
+    // Register Raw Input Mouse + HID GamePad/Joystick
+    RAWINPUTDEVICE rids[3]{};
+    rids[0].usUsagePage = 0x01; rids[0].usUsage = 0x02; rids[0].dwFlags = 0;              rids[0].hwndTarget = ctx->hwnd; // Mouse
+    rids[1].usUsagePage = 0x01; rids[1].usUsage = 0x05; rids[1].dwFlags = RIDEV_INPUTSINK; rids[1].hwndTarget = ctx->hwnd; // GamePad
+    rids[2].usUsagePage = 0x01; rids[2].usUsage = 0x04; rids[2].dwFlags = RIDEV_INPUTSINK; rids[2].hwndTarget = ctx->hwnd; // Joystick
+    RegisterRawInputDevices(rids, 3, sizeof(RAWINPUTDEVICE));
 
     UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
     D3D_FEATURE_LEVEL fl;

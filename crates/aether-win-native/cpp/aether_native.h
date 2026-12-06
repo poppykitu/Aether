@@ -28,6 +28,9 @@ typedef struct AetherAudioCtx AetherAudioCtx;
 
 // --- Virtual Display Driver (IddCx / SudoVDA) ---
 int32_t aether_vdd_attach(const AetherDisplaySpec* spec);
+int32_t aether_vdd_get_dxgi_output_index(void);
+bool aether_vdd_get_desktop_rect(int32_t* left, int32_t* top, int32_t* right, int32_t* bottom);
+void aether_vdd_ping(void);
 int32_t aether_vdd_detach(uint32_t display_id);
 int32_t aether_vdd_set_physical_monitors(bool enabled);
 
@@ -67,20 +70,30 @@ int32_t aether_encoder_encode_d3d11(
     uint8_t* out_buf,
     uint32_t out_cap
 );
+/// Dynamically updates encoder target bitrate (kbps) for ABR congestion control.
+int32_t aether_encoder_set_bitrate(AetherEncoderCtx* ctx, uint32_t bitrate_kbps);
 void aether_encoder_destroy(AetherEncoderCtx* ctx);
 
 typedef struct {
-    uint8_t kind;     // 1=MouseAbs, 2=MouseRel, 3=MouseBtn, 4=MouseWheel, 5=KeyScancode
+    uint8_t kind;     // 1=MouseAbs, 2=MouseRel, 3=MouseBtn, 4=MouseWheel, 5=KeyScancode, 6=Gamepad
     uint8_t button;
     bool pressed;
     bool extended;
     uint16_t scancode;
     int32_t x;
     int32_t y;
+    uint32_t gp_buttons;
+    uint16_t gp_lt;
+    uint16_t gp_rt;
+    int16_t gp_lx;
+    int16_t gp_ly;
+    int16_t gp_rx;
+    int16_t gp_ry;
 } AetherClientInputEvent;
 
 // --- Windows Client: Native Window + D3D11VA + DXGI SwapChain ---
 bool aether_decoder_is_supported(AetherCodec codec);
+void aether_client_screen_size(uint32_t* out_w, uint32_t* out_h);
 AetherRendererCtx* aether_renderer_create(const char* title, uint32_t width, uint32_t height, AetherCodec codec);
 /// Submits an encoded bitstream frame and presents to the DXGI SwapChain.
 int32_t aether_renderer_present_frame(AetherRendererCtx* ctx, const uint8_t* data, uint32_t len);
@@ -89,14 +102,31 @@ bool aether_renderer_pump_events(AetherRendererCtx* ctx);
 bool aether_renderer_pop_input(AetherRendererCtx* ctx, AetherClientInputEvent* out_ev);
 void aether_renderer_destroy(AetherRendererCtx* ctx);
 
+typedef struct {
+    uint32_t buttons;
+    uint16_t left_trigger;
+    uint16_t right_trigger;
+    int16_t thumb_lx;
+    int16_t thumb_ly;
+    int16_t thumb_rx;
+    int16_t thumb_ry;
+} AetherGamepadState;
+
 // --- Input Injection (SendInput + ViGEmBus) ---
 int32_t aether_input_init(void);
+void aether_input_set_display_rect(int32_t left, int32_t top, int32_t right, int32_t bottom);
+void aether_input_reset_display_rect(void);
 void aether_input_mouse_rel(int32_t dx, int32_t dy);
 void aether_input_mouse_abs(uint16_t x_norm, uint16_t y_norm);
+void aether_input_touch(uint32_t pointer_id, uint16_t x_norm, uint16_t y_norm, uint8_t phase);
 void aether_input_mouse_button(uint8_t button, bool pressed);
 void aether_input_mouse_wheel(int16_t delta_x, int16_t delta_y);
 void aether_input_key_scancode(uint16_t scancode, bool extended, bool pressed);
 void aether_input_shutdown(void);
+
+// --- Client Gamepad Poll & Rumble (XInput) ---
+bool aether_client_gamepad_poll(uint8_t player_idx, AetherGamepadState* out_state);
+void aether_client_gamepad_rumble(uint8_t player_idx, uint16_t left_motor, uint16_t right_motor);
 
 // --- WASAPI Loopback Audio Capture & Render (48kHz stereo i16 PCM) ---
 typedef struct AetherAudioRenderCtx AetherAudioRenderCtx;
@@ -109,6 +139,13 @@ void aether_audio_loopback_destroy(AetherAudioCtx* ctx);
 AetherAudioRenderCtx* aether_audio_render_create(uint32_t sample_rate, uint16_t channels);
 int32_t aether_audio_render_write_i16(AetherAudioRenderCtx* ctx, const int16_t* pcm, uint32_t frames);
 void aether_audio_render_destroy(AetherAudioRenderCtx* ctx);
+
+// --- WASAPI Microphone Capture (Client -> Host MicFrame) ---
+AetherAudioCtx* aether_audio_mic_create(void);
+
+// --- Windows Clipboard UTF-8 Text ---
+int32_t aether_clipboard_get_text(char* out_utf8, uint32_t cap);
+int32_t aether_clipboard_set_text(const char* utf8_text);
 
 #ifdef __cplusplus
 }

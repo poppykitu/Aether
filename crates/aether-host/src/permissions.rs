@@ -15,7 +15,8 @@ impl PermissionGate {
             InputEvent::MouseMoveRelative { .. }
             | InputEvent::MouseMoveAbsolute { .. }
             | InputEvent::MouseButton { .. }
-            | InputEvent::MouseWheel { .. } => self.permissions.contains(ClientPermissions::MOUSE_INPUT),
+            | InputEvent::MouseWheel { .. }
+            | InputEvent::Touch { .. } => self.permissions.contains(ClientPermissions::MOUSE_INPUT),
             InputEvent::KeyScancode { .. } => {
                 self.permissions.contains(ClientPermissions::KEYBOARD_INPUT)
             }

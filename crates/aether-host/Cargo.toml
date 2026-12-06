@@ -15,3 +15,5 @@ serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 socket2 = "0.6"
+vigem-client = "0.1"
+base64 = "0.22"

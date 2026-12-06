@@ -6,6 +6,3 @@ license.workspace = true
 
 [build-dependencies]
 cmake = "0.1"
-
-[dependencies]
-thiserror.workspace = true

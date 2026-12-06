@@ -22,5 +22,8 @@ fn main() {
         println!("cargo:rustc-link-lib=dylib=avrt");
         println!("cargo:rustc-link-lib=dylib=mfplat");
         println!("cargo:rustc-link-lib=dylib=mfuuid");
+        println!("cargo:rustc-link-lib=dylib=hid");
+        println!("cargo:rustc-link-lib=dylib=setupapi");
+        println!("cargo:rustc-link-lib=dylib=cfgmgr32");
     }
 }

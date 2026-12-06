@@ -195,4 +195,75 @@ void aether_audio_render_destroy(AetherAudioRenderCtx* ctx) {
     delete ctx;
 }
 
+AetherAudioCtx* aether_audio_mic_create(void) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    auto* ctx = new AetherAudioCtx();
+
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                                IID_PPV_ARGS(&ctx->enumerator))) ||
+        FAILED(ctx->enumerator->GetDefaultAudioEndpoint(eCapture, eCommunications, &ctx->device)) ||
+        FAILED(ctx->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                     reinterpret_cast<void**>(ctx->audio_client.GetAddressOf())))) {
+        delete ctx;
+        return nullptr;
+    }
+
+    WAVEFORMATEX* pwfx = nullptr;
+    if (FAILED(ctx->audio_client->GetMixFormat(&pwfx))) {
+        delete ctx;
+        return nullptr;
+    }
+    ctx->sample_rate = pwfx->nSamplesPerSec;
+    ctx->channels = pwfx->nChannels;
+    ctx->bits_per_sample = pwfx->wBitsPerSample;
+    ctx->is_float = (pwfx->wFormatTag == WAVE_FORMAT_IEEE_FLOAT || pwfx->wFormatTag == WAVE_FORMAT_EXTENSIBLE);
+
+    HRESULT hr = ctx->audio_client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 100000, 0, pwfx, nullptr);
+    CoTaskMemFree(pwfx);
+    if (FAILED(hr) ||
+        FAILED(ctx->audio_client->GetService(IID_PPV_ARGS(&ctx->capture_client))) ||
+        FAILED(ctx->audio_client->Start())) {
+        delete ctx;
+        return nullptr;
+    }
+    return ctx;
+}
+
+int32_t aether_clipboard_get_text(char* out_utf8, uint32_t cap) {
+    if (!out_utf8 || cap == 0) return -1;
+    if (!OpenClipboard(nullptr)) return -2;
+    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+    int32_t written = 0;
+    if (hData) {
+        const wchar_t* wstr = static_cast<const wchar_t*>(GlobalLock(hData));
+        if (wstr) {
+            int bytes = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, out_utf8, static_cast<int>(cap), nullptr, nullptr);
+            if (bytes > 1) written = bytes - 1;
+            GlobalUnlock(hData);
+        }
+    }
+    CloseClipboard();
+    return written;
+}
+
+int32_t aether_clipboard_set_text(const char* utf8_text) {
+    if (!utf8_text) return -1;
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8_text, -1, nullptr, 0);
+    if (wlen <= 0) return -2;
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, static_cast<SIZE_T>(wlen) * sizeof(wchar_t));
+    if (!hMem) return -3;
+    wchar_t* dst = static_cast<wchar_t*>(GlobalLock(hMem));
+    MultiByteToWideChar(CP_UTF8, 0, utf8_text, -1, dst, wlen);
+    GlobalUnlock(hMem);
+
+    if (!OpenClipboard(nullptr)) {
+        GlobalFree(hMem);
+        return -4;
+    }
+    EmptyClipboard();
+    SetClipboardData(CF_UNICODETEXT, hMem);
+    CloseClipboard();
+    return 0;
+}
+
 }

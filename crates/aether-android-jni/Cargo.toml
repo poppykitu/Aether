@@ -1,0 +1,18 @@
+[package]
+name = "aether-android-jni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aether-proto = { path = "../aether-proto", default-features = false }
+aether-nat = { path = "../aether-nat" }
+jni = "0.21"
+tokio.workspace = true
+serde_json.workspace = true
+rand.workspace = true
+base64 = "0.22"
+anyhow.workspace = true

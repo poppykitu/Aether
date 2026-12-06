@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Aether — Low-Latency Streaming</title>
+  <title>Aether Host — Auth &amp; QR Backend Test UI</title>
   <style>
     :root {
       --bg: #0b0e14;
@@ -12,42 +12,341 @@
       --text: #e6edf3;
       --muted: #8b949e;
       --border: #232b3d;
+      --ok: #3fb950;
+      --warn: #d29922;
+      --err: #f85149;
     }
     * { box-sizing: border-box; font-family: Inter, system-ui, sans-serif; }
     body { margin: 0; background: var(--bg); color: var(--text); display: flex; height: 100vh; }
-    aside { width: 240px; background: var(--panel); border-right: 1px solid var(--border); padding: 20px; display: flex; flex-direction: column; gap: 12px; }
-    main { flex: 1; padding: 28px; overflow-y: auto; }
-    .brand { font-size: 20px; font-weight: 700; letter-spacing: 0.5px; color: var(--accent); margin-bottom: 12px; }
-    .nav-btn { background: transparent; border: 1px solid transparent; color: var(--text); padding: 10px 12px; border-radius: 8px; text-align: left; cursor: pointer; }
+    aside { width: 250px; background: var(--panel); border-right: 1px solid var(--border); padding: 20px; display: flex; flex-direction: column; gap: 8px; }
+    main { flex: 1; padding: 24px 28px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+    .brand { font-size: 20px; font-weight: 700; letter-spacing: 0.5px; color: var(--accent); margin-bottom: 10px; }
+    .nav-btn { background: transparent; border: 1px solid transparent; color: var(--text); padding: 10px 12px; border-radius: 8px; text-align: left; cursor: pointer; font-size: 14px; }
     .nav-btn.active, .nav-btn:hover { background: #1c2333; border-color: var(--border); }
-    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 18px; margin-bottom: 16px; }
-    .btn { background: var(--accent); color: #fff; border: none; padding: 10px 16px; border-radius: 8px; font-weight: 600; cursor: pointer; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 18px; margin-bottom: 14px; }
+    .btn { background: var(--accent); color: #fff; border: none; padding: 9px 15px; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 13px; }
+    .btn:hover { opacity: 0.92; }
+    .btn-sec { background: #1c2333; border: 1px solid var(--border); color: var(--text); padding: 9px 14px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+    .btn-ok { background: #238636; color: #fff; border: none; padding: 9px 15px; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 13px; }
+    .btn-danger { background: #da3633; color: #fff; border: none; padding: 8px 13px; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 13px; }
     .muted { color: var(--muted); font-size: 13px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+    label.fld { display: block; color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+    label.chk { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 14px; }
+    input[type="text"], input[type="password"] {
+      width: 100%; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border);
+      background: #0b0e14; color: var(--text); margin-bottom: 10px; font-size: 13px;
+    }
+    .pill { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #1c2333; border: 1px solid var(--border); }
+    .pill.ok { color: var(--ok); border-color: #238636; }
+    .pill.off { color: var(--muted); }
+    .qr-box { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; margin-top: 12px; }
+    .qr-frame { background: #fff; padding: 12px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; min-width: 196px; min-height: 196px; }
+    pre.payload { background: #0b0e14; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 12px; word-break: break-all; white-space: pre-wrap; max-width: 520px; color: #9ecbff; }
+    .logs { background: #07090d; border: 1px solid var(--border); border-radius: 10px; padding: 12px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; height: 180px; overflow-y: auto; line-height: 1.5; color: #c9d1d9; }
+    h2 { margin: 0 0 12px 0; font-size: 18px; }
+    h3 { margin: 0 0 8px 0; font-size: 15px; }
   </style>
 </head>
 <body>
   <aside>
-    <div class="brand">AETHER</div>
-    <button class="nav-btn active">Devices</button>
-    <button class="nav-btn">Host &amp; VDD</button>
-    <button class="nav-btn">Controllers &amp; Mic</button>
-    <button class="nav-btn">Settings</button>
-    <div style="margin-top:auto" class="muted">Google Account: Not signed in</div>
-  </aside>
-  <main>
-    <h2>My Devices &amp; Shared Hosts</h2>
-    <div class="card">
-      <p>Sign in with your <strong>Google Account</strong> to auto-discover your PCs and connect with zero port forwarding.</p>
-      <button class="btn" id="google-login-btn">Sign in with Google</button>
+    <div class="brand">AETHER HOST</div>
+    <button class="nav-btn active" onclick="showTab('auth', this)">1. Google Auth &amp; Devices</button>
+    <button class="nav-btn" onclick="showTab('qr', this)">2. Android QR Pairing</button>
+    <button class="nav-btn" onclick="showTab('invite', this)">3. Friend Invites</button>
+    <div style="margin-top:auto; border-top:1px solid var(--border); padding-top:12px;">
+      <div id="sidebar-status" class="pill off">Disconnected</div>
+      <div id="sidebar-sub" class="muted" style="margin-top:6px; word-break:break-all;">Not signed in</div>
+      <button id="logout-btn" class="btn-danger" style="margin-top:10px; width:100%; display:none;" onclick="logout()">Sign Out</button>
     </div>
-    <div class="grid">
+  </aside>
+
+  <main>
+    <section id="tab-auth">
+      <h2>Host Authentication &amp; Signaling</h2>
       <div class="card">
-        <h3>Aether Host (Local / P2P)</h3>
-        <p class="muted">VDD: Auto-Match Client · Codec: HEVC / AV1 · ViGEmBus + Xbox Series X|S (Phase 2)</p>
-        <button class="btn">Connect</button>
+        <h3>Signaling &amp; Host Identity</h3>
+        <div class="grid">
+          <div>
+            <label class="fld">Signaling WebSocket URL</label>
+            <input type="text" id="signal-url" value="ws://127.0.0.1:8443/ws" />
+          </div>
+          <div>
+            <label class="fld">STUN Server Address</label>
+            <input type="text" id="stun-url" value="127.0.0.1:3478" />
+          </div>
+          <div>
+            <label class="fld">Host Device ID</label>
+            <input type="text" id="device-id" value="aether-win-host" />
+          </div>
+          <div>
+            <label class="fld">Host Display Name</label>
+            <input type="text" id="device-name" value="Aether-Windows-Host" />
+          </div>
+        </div>
       </div>
+
+      <div class="grid">
+        <div class="card">
+          <h3>Google Sign-In (OAuth 2.0 PKCE)</h3>
+          <p class="muted">Redirect URI: <code>http://127.0.0.1:48080/oauth/callback</code></p>
+          <label class="fld">Google OAuth Client ID</label>
+          <input type="text" id="google-client-id" placeholder="xxxx.apps.googleusercontent.com" />
+          <label class="fld">Google Client Secret (required for Desktop OAuth clients)</label>
+          <input type="password" id="google-client-secret" placeholder="GOCSPX-..." />
+          <button class="btn" onclick="startGoogleLogin()">Sign in with Google</button>
+        </div>
+
+        <div class="card">
+          <h3>Dev Mode Quick Login</h3>
+          <p class="muted">Use when <code>aether-signaling</code> is running with <code>AETHER_DEV_MODE=1</code>.</p>
+          <label class="fld">Dev Account ID</label>
+          <input type="text" id="dev-sub" value="dev:owner" />
+          <button class="btn-ok" onclick="devLogin()">Connect (Dev Mode)</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="justify-content:space-between; margin-bottom:10px;">
+          <h3 style="margin:0;">Online Devices for This Account</h3>
+          <button class="btn-sec" onclick="refreshDevices()">Refresh Devices</button>
+        </div>
+        <div id="devices-list" class="muted">Sign in to view devices registered on signaling.</div>
+      </div>
+    </section>
+
+    <section id="tab-qr" style="display:none">
+      <h2>Android QR Account Linking</h2>
+      <div class="card">
+        <p class="muted">Generate a one-time 120s QR pairing token on <code>aether-signaling</code>. Scanning this on Android links the phone to this Host's account and issues a persistent HMAC <code>device_token</code>.</p>
+        <div class="row">
+          <button class="btn" onclick="createQr()">Generate Login / Link QR</button>
+          <button class="btn-ok" id="sim-claim-btn" onclick="simulateAndroidClaim()" style="display:none;">Simulate Android Scan (Test Backend)</button>
+        </div>
+        <div id="qr-container" class="qr-box" style="display:none;">
+          <div class="qr-frame" id="qr-render"></div>
+          <div>
+            <div><strong>TTL:</strong> <span id="qr-ttl" class="pill ok">--s</span></div>
+            <p class="muted" style="margin:8px 0 4px 0;">QR URI Payload (<code>aether://pair?...</code>):</p>
+            <pre class="payload" id="qr-payload"></pre>
+            <button class="btn-sec" onclick="copyQrPayload()">Copy Payload</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-invite" style="display:none">
+      <h2>Friend Invite Permissions</h2>
+      <div class="card">
+        <label class="chk"><input type="checkbox" checked disabled /> View Stream (Required)</label>
+        <label class="chk"><input type="checkbox" id="perm-gamepad" checked /> Gamepad Input</label>
+        <label class="chk"><input type="checkbox" id="perm-mic" checked /> Microphone Passthrough</label>
+        <label class="chk"><input type="checkbox" id="perm-mkb" /> Mouse &amp; Keyboard</label>
+        <label class="chk"><input type="checkbox" id="perm-clip" /> 2-Way Clipboard Sync</label>
+        <button class="btn" style="margin-top:10px" onclick="genInvite()">Generate Invite Code</button>
+        <p class="muted" id="invite-out"></p>
+      </div>
+    </section>
+
+    <div class="card" style="margin-top:auto;">
+      <h3>Live Signaling &amp; Auth Logs</h3>
+      <div class="logs" id="logs-box"></div>
     </div>
   </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+  <script>
+    let initializedInputs = false;
+    let lastQrToken = null;
+
+    function showTab(id, btn) {
+      ['auth', 'qr', 'invite'].forEach(t => {
+        document.getElementById('tab-' + t).style.display = (t === id) ? 'block' : 'none';
+      });
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+    }
+
+    async function api(path, body) {
+      const opts = body !== undefined
+        ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+        : { method: 'GET' };
+      const res = await fetch(path, opts);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      return data;
+    }
+
+    async function devLogin() {
+      try {
+        await api('/api/auth/dev', {
+          signal_url: document.getElementById('signal-url').value,
+          stun_url: document.getElementById('stun-url').value,
+          dev_sub: document.getElementById('dev-sub').value,
+          device_id: document.getElementById('device-id').value,
+          device_name: document.getElementById('device-name').value,
+        });
+        await pollState();
+      } catch (e) {
+        alert('Dev login failed: ' + e.message);
+      }
+    }
+
+    async function startGoogleLogin() {
+      try {
+        localStorage.setItem('aether_google_client_id', document.getElementById('google-client-id').value);
+        const res = await api('/api/auth/google/start', {
+          client_id: document.getElementById('google-client-id').value,
+          client_secret: document.getElementById('google-client-secret').value,
+          signal_url: document.getElementById('signal-url').value,
+          stun_url: document.getElementById('stun-url').value,
+          device_id: document.getElementById('device-id').value,
+          device_name: document.getElementById('device-name').value,
+        });
+        if (res.auth_url) {
+          console.log('OAuth URL:', res.auth_url);
+        }
+      } catch (e) {
+        alert('Google login error: ' + e.message);
+      }
+    }
+
+    async function logout() {
+      await api('/api/auth/logout', {});
+      await pollState();
+    }
+
+    async function refreshDevices() {
+      try {
+        await api('/api/devices/refresh', {});
+        setTimeout(pollState, 250);
+      } catch (e) {
+        alert(e.message);
+      }
+    }
+
+    async function createQr() {
+      try {
+        await api('/api/qr/create', {});
+        setTimeout(pollState, 250);
+      } catch (e) {
+        alert(e.message);
+      }
+    }
+
+    async function simulateAndroidClaim() {
+      try {
+        const res = await api('/api/qr/simulate-claim', {});
+        alert('Android Claim OK!\nUser: ' + res.user_sub + '\nDevice: ' + res.device_id + '\nToken: ' + res.device_token.slice(0, 32) + '...');
+        await pollState();
+      } catch (e) {
+        alert('Simulate claim failed: ' + e.message);
+      }
+    }
+
+    async function genInvite() {
+      try {
+        await api('/api/invite/create', {
+          gamepad: document.getElementById('perm-gamepad').checked,
+          mic: document.getElementById('perm-mic').checked,
+          mouse_kb: document.getElementById('perm-mkb').checked,
+          clipboard: document.getElementById('perm-clip').checked,
+        });
+        setTimeout(pollState, 250);
+      } catch (e) {
+        alert(e.message);
+      }
+    }
+
+    function copyQrPayload() {
+      const txt = document.getElementById('qr-payload').textContent;
+      navigator.clipboard.writeText(txt);
+    }
+
+    function renderQrCode(payload) {
+      const el = document.getElementById('qr-render');
+      if (typeof qrcode === 'function') {
+        const qr = qrcode(0, 'M');
+        qr.addData(payload);
+        qr.make();
+        el.innerHTML = qr.createSvgTag(4, 0);
+      } else {
+        el.innerHTML = '<div style="color:#111;font-size:12px;text-align:center;padding:10px;">QR library offline.<br/>Use payload on right.</div>';
+      }
+    }
+
+    async function pollState() {
+      try {
+        const st = await api('/api/state');
+        if (!initializedInputs) {
+          document.getElementById('signal-url').value = st.signal_url;
+          document.getElementById('stun-url').value = st.stun_url;
+          document.getElementById('device-id').value = st.device_id;
+          document.getElementById('device-name').value = st.device_name;
+          const savedCid = localStorage.getItem('aether_google_client_id');
+          if (savedCid) document.getElementById('google-client-id').value = savedCid;
+          initializedInputs = true;
+        }
+
+        const statusEl = document.getElementById('sidebar-status');
+        const subEl = document.getElementById('sidebar-sub');
+        const logoutBtn = document.getElementById('logout-btn');
+        if (st.signed_in) {
+          statusEl.className = 'pill ok';
+          statusEl.textContent = 'Online (' + st.auth_mode + ')';
+          subEl.textContent = st.user_email ? `${st.user_email} (${st.user_sub})` : `sub: ${st.user_sub}`;
+          logoutBtn.style.display = 'block';
+        } else {
+          statusEl.className = 'pill off';
+          statusEl.textContent = 'Disconnected';
+          subEl.textContent = 'Not signed in';
+          logoutBtn.style.display = 'none';
+        }
+
+        const devList = document.getElementById('devices-list');
+        if (st.devices && st.devices.length > 0) {
+          devList.innerHTML = st.devices.map(d =>
+            `<div class="card" style="margin-bottom:8px; padding:12px;">
+              <strong>${d.device_name}</strong> <span class="pill">${d.is_host ? 'HOST' : 'CLIENT'}</span>
+              <div class="muted">ID: ${d.device_id} · Owner: ${d.owner_sub}</div>
+            </div>`
+          ).join('');
+        } else {
+          devList.textContent = st.signed_in ? 'No devices online.' : 'Sign in to view devices registered on signaling.';
+        }
+
+        const qrBox = document.getElementById('qr-container');
+        const simBtn = document.getElementById('sim-claim-btn');
+        if (st.active_qr) {
+          const ttl = Math.max(0, st.active_qr.expires_at_unix - Math.floor(Date.now() / 1000));
+          qrBox.style.display = 'flex';
+          simBtn.style.display = 'inline-block';
+          document.getElementById('qr-ttl').textContent = ttl + 's';
+          document.getElementById('qr-payload').textContent = st.active_qr.qr_payload;
+          if (lastQrToken !== st.active_qr.pair_token) {
+            lastQrToken = st.active_qr.pair_token;
+            renderQrCode(st.active_qr.qr_payload);
+          }
+        } else {
+          qrBox.style.display = 'none';
+          simBtn.style.display = 'none';
+          lastQrToken = null;
+        }
+
+        if (st.last_invite_code) {
+          document.getElementById('invite-out').textContent = 'Invite Code: ' + st.last_invite_code;
+        }
+
+        const logsBox = document.getElementById('logs-box');
+        const atBottom = logsBox.scrollHeight - logsBox.scrollTop - logsBox.clientHeight < 30;
+        logsBox.textContent = (st.logs || []).join('\n');
+        if (atBottom) logsBox.scrollTop = logsBox.scrollHeight;
+      } catch (_) {}
+    }
+
+    pollState();
+    setInterval(pollState, 1200);
+  </script>
 </body>
 </html>

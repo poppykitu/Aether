@@ -1,6 +1,24 @@
 use crate::packets::ProtoError;
 use reed_solomon_erasure::galois_8::ReedSolomon;
 
+/// Computes adaptive Reed-Solomon parity shard count based on observed packet loss (ppm).
+/// On clean links (<0.2% loss), P-frames use minimal parity (1 shard for small frames, ~10% for large)
+/// to avoid 2x-4x overhead on small AV1 frames, ramping up only when loss is detected.
+pub fn compute_parity_shards(data_shards: usize, loss_rate_ppm: u32, is_keyframe: bool) -> usize {
+    if data_shards == 0 {
+        return 0;
+    }
+    if loss_rate_ppm >= 15_000 {
+        (data_shards / 4).clamp(2, 45)
+    } else if loss_rate_ppm >= 2_000 || is_keyframe {
+        (data_shards / 6).clamp(2, 30)
+    } else if data_shards <= 10 {
+        1
+    } else {
+        (data_shards / 10).clamp(1, 20)
+    }
+}
+
 /// Encodes a video frame into `data_shards + parity_shards` equal-sized shards
 /// so the receiver can recover from up to `parity_shards` lost UDP packets.
 pub struct FecEncoder {

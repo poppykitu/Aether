@@ -1,3 +1,4 @@
+pub mod abr;
 pub mod permissions;
 
 use aether_proto::{DisplayMode, InputEvent, StreamConfig};

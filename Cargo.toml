@@ -7,6 +7,8 @@ members = [
     "crates/aether-host",
     "crates/aether-client",
     "crates/aether-win-native",
+    "crates/aether-android-jni",
+    "apps/aether-ui/src-tauri",
 ]
 
 [workspace.package]

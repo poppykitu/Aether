@@ -33,6 +33,7 @@ pub enum PacketType {
     HandshakeInit = 0x01,
     HandshakeResp = 0x02,
     HandshakeFin = 0x03,
+    Disconnect = 0x04,
     VideoShard = 0x10,
     AudioFrame = 0x20,
     MicFrame = 0x21,
@@ -54,6 +55,7 @@ impl TryFrom<u8> for PacketType {
             0x01 => Ok(Self::HandshakeInit),
             0x02 => Ok(Self::HandshakeResp),
             0x03 => Ok(Self::HandshakeFin),
+            0x04 => Ok(Self::Disconnect),
             0x10 => Ok(Self::VideoShard),
             0x20 => Ok(Self::AudioFrame),
             0x21 => Ok(Self::MicFrame),
@@ -166,6 +168,10 @@ pub enum ChromaFormat {
     Yuv444,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DecoderCapabilities {
     /// Hardware-only decoders (software decoders like dav1d must be excluded on Android)
@@ -176,6 +182,8 @@ pub struct DecoderCapabilities {
     pub max_width: u32,
     pub max_height: u32,
     pub max_fps: u32,
+    #[serde(default = "default_true")]
+    pub use_vdd: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,6 +196,21 @@ pub struct NegotiatedStreamConfig {
     pub rfi_enabled: bool,
     pub initial_bitrate_kbps: u32,
     pub max_bitrate_kbps: u32,
+}
+
+/// Computes a balanced maximum bitrate budget (kbps) for the given codec, resolution, and FPS.
+/// Baseline (1920x1080@60): AV1 = 8,000 kbps, HEVC = 10,500 kbps, H.264 = 14,000 kbps.
+pub fn recommended_max_bitrate_kbps(codec: VideoCodec, width: u32, height: u32, fps: u32) -> u32 {
+    let base_kbps: f64 = match codec {
+        VideoCodec::Av1 => 8_000.0,
+        VideoCodec::Hevc => 10_500.0,
+        VideoCodec::H264 => 14_000.0,
+    };
+    let pixels_per_sec = (width.max(640) as f64) * (height.max(360) as f64) * (fps.clamp(30, 240) as f64);
+    let baseline_pps = 1920.0 * 1080.0 * 60.0;
+    let scale = (pixels_per_sec / baseline_pps).powf(0.75).clamp(0.5, 4.0);
+    let raw = (base_kbps * scale).round() as u32;
+    ((raw + 250) / 500 * 500).clamp(3_000, 45_000)
 }
 
 /// 3-tier hardware codec auto-negotiation: AV1 -> HEVC (10-bit / optional 4:4:4) -> H.264.
@@ -226,7 +249,7 @@ pub fn negotiate_stream_config(
         hdr: bit_depth == 10 && client_caps.supports_hdr,
         intra_refresh: true,
         rfi_enabled: true,
-        initial_bitrate_kbps: (max_bitrate_kbps / 2).max(5_000),
+        initial_bitrate_kbps: (max_bitrate_kbps * 45 / 100).max(2_500).min(max_bitrate_kbps),
         max_bitrate_kbps,
     }
 }
@@ -293,6 +316,8 @@ pub enum InputEvent {
     MouseWheel { delta_x: i16, delta_y: i16 },
     KeyScancode { scancode: u16, extended: bool, pressed: bool },
     Gamepad(GamepadState),
+    /// Windows Touch Injection (phase: 0=Down, 1=Move, 2=Up, 3=Cancel)
+    Touch { pointer_id: u32, x_norm: u16, y_norm: u16, phase: u8 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["opus"]
+opus = ["dep:audiopus"]
+
 [dependencies]
 thiserror.workspace = true
 serde.workspace = true
@@ -12,3 +16,4 @@ bytes.workspace = true
 snow.workspace = true
 reed-solomon-erasure.workspace = true
 bitflags = { version = "2.6", features = ["serde"] }
+audiopus = { version = "0.2", optional = true }

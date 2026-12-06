@@ -1,16 +1,22 @@
+#[cfg(feature = "opus")]
+pub mod audio;
 pub mod control;
 pub mod fec;
 pub mod handshake;
 pub mod packets;
 
+#[cfg(feature = "opus")]
+pub use audio::{OpusAudioDecoder, OpusAudioEncoder};
+
 pub use control::ReliableControlChannel;
-pub use fec::{FecDecoder, FecEncoder};
+pub use fec::{compute_parity_shards, FecDecoder, FecEncoder};
 pub use handshake::{AetherKeypair, HandshakeSession, TransportCipher};
 pub use packets::{
-    encode_packet, negotiate_stream_config, ChromaFormat, ClientPermissions, ControlMessage,
-    ControllerKind, DecoderCapabilities, DisplayMode, FeedbackPacket, GamepadState, InputEvent,
-    NegotiatedStreamConfig, PacketHeader, PacketType, ProtoError, StreamConfig, VideoCodec,
-    AETHER_HEADER_LEN, AETHER_MAGIC, AETHER_PROTOCOL_VERSION,
+    encode_packet, negotiate_stream_config, recommended_max_bitrate_kbps, ChromaFormat,
+    ClientPermissions, ControlMessage, ControllerKind, DecoderCapabilities, DisplayMode,
+    FeedbackPacket, GamepadState, InputEvent, NegotiatedStreamConfig, PacketHeader, PacketType,
+    ProtoError, StreamConfig, VideoCodec, AETHER_HEADER_LEN, AETHER_MAGIC,
+    AETHER_PROTOCOL_VERSION,
 };
 
 #[cfg(test)]
@@ -90,6 +96,7 @@ mod tests {
             max_width: 2400,
             max_height: 1080,
             max_fps: 120,
+            use_vdd: true,
         };
         let neg1 = negotiate_stream_config(&av1_client, &host_codecs, true, false, 40_000);
         assert_eq!(neg1.codec, VideoCodec::Av1);
@@ -104,6 +111,7 @@ mod tests {
             max_width: 2560,
             max_height: 1440,
             max_fps: 144,
+            use_vdd: true,
         };
         let neg2 = negotiate_stream_config(&desktop_client, &host_codecs, true, true, 80_000);
         assert_eq!(neg2.codec, VideoCodec::Hevc);
@@ -117,6 +125,7 @@ mod tests {
             max_width: 1920,
             max_height: 1080,
             max_fps: 60,
+            use_vdd: true,
         };
         let neg3 = negotiate_stream_config(&legacy_client, &host_codecs, true, false, 20_000);
         assert_eq!(neg3.codec, VideoCodec::H264);
@@ -154,5 +163,40 @@ mod tests {
         sender.on_ack(s1);
         sender.on_ack(s2);
         assert_eq!(sender.in_flight_count(), 0);
+    }
+
+    #[test]
+    fn recommended_bitrate_and_adaptive_fec_scales_reasonably() {
+        let av1_1080 = recommended_max_bitrate_kbps(VideoCodec::Av1, 1920, 1080, 60);
+        let hevc_1080 = recommended_max_bitrate_kbps(VideoCodec::Hevc, 1920, 1080, 60);
+        let h264_1080 = recommended_max_bitrate_kbps(VideoCodec::H264, 1920, 1080, 60);
+        assert_eq!(av1_1080, 8_000);
+        assert!(hevc_1080 > av1_1080 && h264_1080 > hevc_1080);
+
+        let av1_4k = recommended_max_bitrate_kbps(VideoCodec::Av1, 3840, 2160, 60);
+        assert!(av1_4k > av1_1080 && av1_4k <= 45_000);
+
+        // Clean link P-frame (small): only 1 parity shard instead of 3
+        assert_eq!(compute_parity_shards(3, 0, false), 1);
+        // Clean link P-frame (large): ~10%
+        assert_eq!(compute_parity_shards(30, 0, false), 3);
+        // Lossy link (>= 1.5%): ~25%
+        assert_eq!(compute_parity_shards(40, 20_000, false), 10);
+    }
+
+    #[cfg(feature = "opus")]
+    #[test]
+    fn opus_roundtrip_5ms_frame() {
+        let enc = OpusAudioEncoder::new(160_000).unwrap();
+        let mut dec = OpusAudioDecoder::new().unwrap();
+        // 240 frames * 2 channels = 480 samples (5ms @ 48kHz stereo)
+        let pcm_in: Vec<i16> = (0..480).map(|i| ((i * 37) % 1000) as i16).collect();
+        let mut pkt = [0u8; 512];
+        let n = enc.encode(&pcm_in, &mut pkt).unwrap();
+        assert!(n > 0 && n < 512);
+
+        let mut pcm_out = vec![0i16; 480];
+        let frames = dec.decode(&pkt[..n], &mut pcm_out, false).unwrap();
+        assert_eq!(frames, 240);
     }
 }

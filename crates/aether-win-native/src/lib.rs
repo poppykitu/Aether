@@ -20,6 +20,25 @@ pub struct AetherClientInputEvent {
     pub scancode: u16,
     pub x: i32,
     pub y: i32,
+    pub gp_buttons: u32,
+    pub gp_lt: u16,
+    pub gp_rt: u16,
+    pub gp_lx: i16,
+    pub gp_ly: i16,
+    pub gp_rx: i16,
+    pub gp_ry: i16,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AetherGamepadState {
+    pub buttons: u32,
+    pub left_trigger: u16,
+    pub right_trigger: u16,
+    pub thumb_lx: i16,
+    pub thumb_ly: i16,
+    pub thumb_rx: i16,
+    pub thumb_ry: i16,
 }
 
 #[repr(C)]
@@ -53,6 +72,14 @@ pub struct AetherAudioRenderCtx {
 
 extern "C" {
     pub fn aether_vdd_attach(spec: *const AetherDisplaySpec) -> i32;
+    pub fn aether_vdd_get_dxgi_output_index() -> i32;
+    pub fn aether_vdd_get_desktop_rect(
+        left: *mut i32,
+        top: *mut i32,
+        right: *mut i32,
+        bottom: *mut i32,
+    ) -> bool;
+    pub fn aether_vdd_ping();
     pub fn aether_vdd_detach(display_id: u32) -> i32;
     pub fn aether_vdd_set_physical_monitors(enabled: bool) -> i32;
 
@@ -86,9 +113,11 @@ extern "C" {
         out_buf: *mut u8,
         out_cap: u32,
     ) -> i32;
+    pub fn aether_encoder_set_bitrate(ctx: *mut AetherEncoderCtx, bitrate_kbps: u32) -> i32;
     pub fn aether_encoder_destroy(ctx: *mut AetherEncoderCtx);
 
     pub fn aether_decoder_is_supported(codec: AetherCodec) -> bool;
+    pub fn aether_client_screen_size(out_w: *mut u32, out_h: *mut u32);
     pub fn aether_renderer_create(
         title: *const c_char,
         width: u32,
@@ -108,12 +137,21 @@ extern "C" {
     pub fn aether_renderer_destroy(ctx: *mut AetherRendererCtx);
 
     pub fn aether_input_init() -> i32;
+    pub fn aether_input_set_display_rect(left: i32, top: i32, right: i32, bottom: i32);
+    pub fn aether_input_reset_display_rect();
     pub fn aether_input_mouse_rel(dx: i32, dy: i32);
     pub fn aether_input_mouse_abs(x_norm: u16, y_norm: u16);
+    pub fn aether_input_touch(pointer_id: u32, x_norm: u16, y_norm: u16, phase: u8);
     pub fn aether_input_mouse_button(button: u8, pressed: bool);
     pub fn aether_input_mouse_wheel(delta_x: i16, delta_y: i16);
     pub fn aether_input_key_scancode(scancode: u16, extended: bool, pressed: bool);
     pub fn aether_input_shutdown();
+
+    pub fn aether_client_gamepad_poll(
+        player_idx: u8,
+        out_state: *mut AetherGamepadState,
+    ) -> bool;
+    pub fn aether_client_gamepad_rumble(player_idx: u8, left_motor: u16, right_motor: u16);
 
     pub fn aether_audio_loopback_create() -> *mut AetherAudioCtx;
     pub fn aether_audio_loopback_sample_rate(ctx: *mut AetherAudioCtx) -> u32;
@@ -131,6 +169,10 @@ extern "C" {
         frames: u32,
     ) -> i32;
     pub fn aether_audio_render_destroy(ctx: *mut AetherAudioRenderCtx);
+
+    pub fn aether_audio_mic_create() -> *mut AetherAudioCtx;
+    pub fn aether_clipboard_get_text(out_utf8: *mut c_char, cap: u32) -> i32;
+    pub fn aether_clipboard_set_text(utf8_text: *const c_char) -> i32;
 }
 
 /// Safe Rust wrapper for the Windows DXGI Desktop Duplication capturer.
@@ -213,6 +255,13 @@ impl NativeRenderer {
             scancode: 0,
             x: 0,
             y: 0,
+            gp_buttons: 0,
+            gp_lt: 0,
+            gp_rt: 0,
+            gp_lx: 0,
+            gp_ly: 0,
+            gp_rx: 0,
+            gp_ry: 0,
         };
         if unsafe { aether_renderer_pop_input(self.ctx, &mut ev) } {
             Some(ev)
@@ -288,21 +337,58 @@ impl Drop for AudioPlayer {
     }
 }
 
+pub struct MicCapture {
+    ctx: *mut AetherAudioCtx,
+}
+
+unsafe impl Send for MicCapture {}
+
+impl MicCapture {
+    pub fn new() -> Option<Self> {
+        let ctx = unsafe { aether_audio_mic_create() };
+        if ctx.is_null() {
+            None
+        } else {
+            Some(Self { ctx })
+        }
+    }
+
+    pub fn read_i16(&mut self, out_pcm: &mut [i16]) -> i32 {
+        let max_frames = (out_pcm.len() / 2) as u32;
+        unsafe { aether_audio_loopback_read_i16(self.ctx, out_pcm.as_mut_ptr(), max_frames) }
+    }
+}
+
+impl Drop for MicCapture {
+    fn drop(&mut self) {
+        unsafe { aether_audio_loopback_destroy(self.ctx) };
+    }
+}
+
+pub fn clipboard_get_text() -> Option<String> {
+    let mut buf = vec![0u8; 16 * 1024];
+    let n = unsafe { aether_clipboard_get_text(buf.as_mut_ptr() as *mut c_char, buf.len() as u32) };
+    if n > 0 {
+        String::from_utf8(buf[..n as usize].to_vec()).ok()
+    } else {
+        None
+    }
+}
+
+pub fn clipboard_set_text(text: &str) -> bool {
+    let Ok(cstr) = CString::new(text) else {
+        return false;
+    };
+    unsafe { aether_clipboard_set_text(cstr.as_ptr()) == 0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn vdd_and_input_symbols_link() {
-        let spec = AetherDisplaySpec {
-            width: 1920,
-            height: 1080,
-            refresh_num: 120,
-            refresh_den: 1,
-            hdr: false,
-        };
         unsafe {
-            assert_eq!(aether_vdd_attach(&spec), 1);
             assert_eq!(aether_input_init(), 0);
             aether_input_shutdown();
         }

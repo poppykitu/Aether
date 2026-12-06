@@ -1,0 +1,153 @@
+services:
+  signaling:
+    build:
+      context: ../..
+      dockerfile: deploy/nat-lab/Dockerfile
+    command: ["aether-signaling"]
+    environment:
+      AETHER_SIGNAL_ADDR: "0.0.0.0:8443"
+      AETHER_STUN_ADDR: "0.0.0.0:3478"
+      AETHER_DEV_MODE: "1"
+    ports:
+      - "8443:8443/tcp"
+      - "3478:3478/udp"
+    networks:
+      wan_net:
+        ipv4_address: 172.28.0.2
+
+  stun2:
+    build:
+      context: ../..
+      dockerfile: deploy/nat-lab/Dockerfile
+    command: ["nat_probe", "stun", "0.0.0.0:3479"]
+    ports:
+      - "3479:3479/udp"
+    networks:
+      wan_net:
+        ipv4_address: 172.28.0.3
+
+  nat-sym:
+    build:
+      context: ../..
+      dockerfile: deploy/nat-lab/Dockerfile
+    command: ["/usr/local/bin/nat-router.sh"]
+    cap_add:
+      - NET_ADMIN
+      - SYS_ADMIN
+    environment:
+      NAT_MODE: "symmetric_random"
+    networks:
+      wan_net:
+        ipv4_address: 172.28.0.10
+      lan_sym:
+        ipv4_address: 172.28.10.254
+
+  nat-cone:
+    build:
+      context: ../..
+      dockerfile: deploy/nat-lab/Dockerfile
+    command: ["/usr/local/bin/nat-router.sh"]
+    cap_add:
+      - NET_ADMIN
+      - SYS_ADMIN
+    environment:
+      NAT_MODE: "cone"
+    networks:
+      wan_net:
+        ipv4_address: 172.28.0.20
+      lan_cone:
+        ipv4_address: 172.28.20.254
+
+  host-sym:
+    build:
+      context: ../..
+      dockerfile: deploy/nat-lab/Dockerfile
+    depends_on:
+      - signaling
+      - stun2
+      - nat-sym
+    cap_add:
+      - NET_ADMIN
+    environment:
+      AETHER_SECONDARY_STUN: "172.28.0.3:3479"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        ip route del default || true
+        ip route add default via 172.28.10.254
+        exec nat_probe host ws://172.28.0.2:8443/ws 172.28.0.2:3478 aether-lab-host
+    networks:
+      lan_sym:
+        ipv4_address: 172.28.10.10
+
+  client-cone:
+    build:
+      context: ../..
+      dockerfile: deploy/nat-lab/Dockerfile
+    depends_on:
+      - signaling
+      - stun2
+      - nat-cone
+      - host-sym
+    cap_add:
+      - NET_ADMIN
+    environment:
+      AETHER_SECONDARY_STUN: "172.28.0.3:3479"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        ip route del default || true
+        ip route add default via 172.28.20.254
+        sleep 2
+        exec nat_probe client ws://172.28.0.2:8443/ws 172.28.0.2:3478 aether-lab-host
+    networks:
+      lan_cone:
+        ipv4_address: 172.28.20.10
+    profiles: ["test"]
+
+  client-sym2:
+    build:
+      context: ../..
+      dockerfile: deploy/nat-lab/Dockerfile
+    depends_on:
+      - signaling
+      - stun2
+      - nat-sym
+      - host-sym
+    cap_add:
+      - NET_ADMIN
+    environment:
+      AETHER_SECONDARY_STUN: "172.28.0.3:3479"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        ip route del default || true
+        ip route add default via 172.28.10.254
+        sleep 2
+        exec nat_probe client ws://172.28.0.2:8443/ws 172.28.0.2:3478 aether-lab-host
+    networks:
+      lan_sym:
+        ipv4_address: 172.28.10.20
+    profiles: ["test"]
+
+networks:
+  wan_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+  lan_sym:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.10.0/24
+  lan_cone:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.20.0/24

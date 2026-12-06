@@ -23,6 +23,9 @@ if(WIN32)
         avrt
         mfplat
         mfuuid
+        hid
+        setupapi
+        cfgmgr32
     )
 endif()
 

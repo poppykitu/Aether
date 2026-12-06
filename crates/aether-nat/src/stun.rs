@@ -17,6 +17,221 @@ pub enum CandidateKind {
     Relay,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum NatType {
+    Cone,
+    Symmetric,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerNetworkProfile {
+    pub lan_candidates: Vec<IceCandidate>,
+    pub public_ip: Option<std::net::IpAddr>,
+    pub port_1: Option<u16>,
+    pub port_2: Option<u16>,
+    pub delta: i32,
+    pub nat_type: NatType,
+    pub candidates: Vec<IceCandidate>,
+}
+
+impl PeerNetworkProfile {
+    pub fn from_candidates(candidates: Vec<IceCandidate>) -> Self {
+        let lan_candidates: Vec<IceCandidate> = candidates
+            .iter()
+            .filter(|c| c.kind == CandidateKind::Host)
+            .cloned()
+            .collect();
+        let srflx: Vec<&IceCandidate> = candidates
+            .iter()
+            .filter(|c| c.kind == CandidateKind::ServerReflexive)
+            .collect();
+        let (public_ip, port_1, port_2, delta, nat_type) = match (srflx.first(), srflx.get(1)) {
+            (Some(c1), Some(c2)) => {
+                let p1 = c1.addr.port();
+                let p2 = c2.addr.port();
+                let d = p2 as i32 - p1 as i32;
+                let nt = if p1 == p2 && c1.addr.ip() == c2.addr.ip() {
+                    NatType::Cone
+                } else {
+                    NatType::Symmetric
+                };
+                (Some(c1.addr.ip()), Some(p1), Some(p2), d, nt)
+            }
+            (Some(c1), None) => (
+                Some(c1.addr.ip()),
+                Some(c1.addr.port()),
+                None,
+                0,
+                NatType::Unknown,
+            ),
+            _ => (None, None, None, 0, NatType::Unknown),
+        };
+        Self {
+            lan_candidates,
+            public_ip,
+            port_1,
+            port_2,
+            delta,
+            nat_type,
+            candidates,
+        }
+    }
+}
+
+/// Resolves a secondary public STUN server (Google / Cloudflare) in addition to `primary`
+/// so Phase 1 can perform Multi-STUN NAT profiling (Cone vs Symmetric + Delta).
+/// When `AETHER_SECONDARY_STUN` is set (comma-separated `ip:port` or `host:port`), uses those
+/// instead of public internet STUN servers for isolated NAT lab testing.
+pub async fn default_stun_servers(primary: SocketAddr) -> Vec<SocketAddr> {
+    let mut servers = vec![primary];
+    if let Ok(sec) = std::env::var("AETHER_SECONDARY_STUN") {
+        for entry in sec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(addr) = entry.parse::<SocketAddr>() {
+                if !servers.contains(&addr) {
+                    servers.push(addr);
+                }
+            } else if let Ok(Ok(addrs)) = tokio::time::timeout(
+                std::time::Duration::from_millis(900),
+                tokio::net::lookup_host(entry),
+            )
+            .await
+            {
+                for addr in addrs {
+                    if addr.is_ipv4() && !servers.contains(&addr) {
+                        servers.push(addr);
+                        break;
+                    }
+                }
+            }
+        }
+        if servers.len() >= 2 {
+            return servers;
+        }
+    }
+    for host in ["stun.l.google.com:19302", "stun.cloudflare.com:3478"] {
+        if let Ok(Ok(addrs)) = tokio::time::timeout(
+            std::time::Duration::from_millis(900),
+            tokio::net::lookup_host(host),
+        )
+        .await
+        {
+            for addr in addrs {
+                if addr.is_ipv4() && addr.ip() != primary.ip() && !servers.contains(&addr) {
+                    servers.push(addr);
+                    if servers.len() >= 3 {
+                        return servers;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if servers.len() < 2 {
+        // Fallback well-known IPv4 STUN endpoints if DNS is unavailable
+        for fallback in ["74.125.250.129:19302", "162.159.207.0:3478"] {
+            if let Ok(addr) = fallback.parse::<SocketAddr>() {
+                if addr.ip() != primary.ip() && !servers.contains(&addr) {
+                    servers.push(addr);
+                    break;
+                }
+            }
+        }
+    }
+    servers
+}
+
+/// Returns true if `buf` looks like an RFC 5389 STUN Binding Response.
+pub fn is_stun_binding_response(buf: &[u8]) -> bool {
+    buf.len() >= 20
+        && u16::from_be_bytes([buf[0], buf[1]]) == STUN_BINDING_RESPONSE
+        && u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]) == STUN_MAGIC_COOKIE
+}
+
+/// Sends concurrent RFC 5389 STUN Binding Requests on the same bound UDP socket
+/// to multiple distinct STUN servers and returns `(stun_server, mapped_addr)` pairs.
+pub async fn query_stun_multi(
+    socket: &UdpSocket,
+    stun_servers: &[SocketAddr],
+) -> Vec<(SocketAddr, SocketAddr)> {
+    query_stun_multi_with_rx(socket, stun_servers, None).await
+}
+
+/// Same as `query_stun_multi`, but can also consume STUN Binding Responses forwarded
+/// from an external socket reader loop via `ext_rx` to avoid `recv_from` races.
+pub async fn query_stun_multi_with_rx(
+    socket: &UdpSocket,
+    stun_servers: &[SocketAddr],
+    mut ext_rx: Option<&mut tokio::sync::broadcast::Receiver<Vec<u8>>>,
+) -> Vec<(SocketAddr, SocketAddr)> {
+    let started = std::time::Instant::now();
+    tracing::info!("[STUN] Querying {} servers: {:?}", stun_servers.len(), stun_servers);
+    let mut pending: Vec<(SocketAddr, [u8; 12])> = Vec::with_capacity(stun_servers.len());
+    for &srv in stun_servers {
+        let tx_id: [u8; 12] = rand::random();
+        let mut req = [0u8; 20];
+        req[0..2].copy_from_slice(&STUN_BINDING_REQUEST.to_be_bytes());
+        req[2..4].copy_from_slice(&0u16.to_be_bytes());
+        req[4..8].copy_from_slice(&STUN_MAGIC_COOKIE.to_be_bytes());
+        req[8..20].copy_from_slice(&tx_id);
+        match socket.send_to(&req, srv).await {
+            Ok(_) => pending.push((srv, tx_id)),
+            Err(e) => tracing::warn!("[STUN] send_to {srv} failed: {e}"),
+        }
+    }
+
+    let mut results = Vec::new();
+    if pending.is_empty() {
+        return results;
+    }
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1800);
+    let mut buf = [0u8; 512];
+    while results.len() < pending.len() {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        let pkt_bytes: Option<Vec<u8>> = if let Some(rx) = ext_rx.as_deref_mut() {
+            match tokio::time::timeout(rem, rx.recv()).await {
+                Ok(Ok(b)) => Some(b),
+                _ => break,
+            }
+        } else {
+            match tokio::time::timeout(rem, socket.recv_from(&mut buf)).await {
+                Ok(Ok((len, _))) => Some(buf[..len].to_vec()),
+                _ => break,
+            }
+        };
+        if let Some(pkt) = pkt_bytes {
+            for (srv, tx_id) in &pending {
+                if results.iter().any(|(s, _): &(SocketAddr, SocketAddr)| s == srv) {
+                    continue;
+                }
+                if let Ok(mapped) = parse_stun_binding_response(&pkt, tx_id) {
+                    tracing::info!(
+                        "[STUN] {} -> XOR-MAPPED-ADDRESS {} ({}ms)",
+                        srv,
+                        mapped,
+                        started.elapsed().as_millis()
+                    );
+                    results.push((*srv, mapped));
+                    break;
+                }
+            }
+        }
+    }
+    if results.len() < pending.len() {
+        tracing::warn!(
+            "[STUN] Partial response: {}/{} servers replied within {}ms",
+            results.len(),
+            pending.len(),
+            started.elapsed().as_millis()
+        );
+    }
+    results
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IceCandidate {
     pub addr: SocketAddr,
