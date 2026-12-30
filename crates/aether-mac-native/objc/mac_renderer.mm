@@ -73,6 +73,7 @@ AetherMacRendererCtx* aether_mac_renderer_create(
             delete ctx;
             return nullptr;
         }
+        layer.contentsScale = win.backingScaleFactor;
         NSRect backing = [view convertRectToBacking:view.bounds];
         ctx->metal_renderer.set_drawable_size(
             std::max<uint32_t>(1, static_cast<uint32_t>(backing.size.width)),

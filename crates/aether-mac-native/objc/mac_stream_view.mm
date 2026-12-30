@@ -3,6 +3,17 @@
 #include <algorithm>
 #include <cmath>
 
+static void sync_drawable_size(AetherMacRendererCtx* ctx) {
+    if (!ctx || !ctx->view) return;
+    if (ctx->metal_layer && ctx->window) {
+        ctx->metal_layer.contentsScale = ctx->window.backingScaleFactor;
+    }
+    NSRect backing = [ctx->view convertRectToBacking:ctx->view.bounds];
+    ctx->width = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(backing.size.width)));
+    ctx->height = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(backing.size.height)));
+    ctx->metal_renderer.set_drawable_size(ctx->width, ctx->height);
+}
+
 @implementation AetherMacWindowDelegate
 - (void)windowWillClose:(NSNotification*)notification {
     (void)notification;
@@ -23,18 +34,43 @@
 }
 - (void)windowDidResize:(NSNotification*)notification {
     (void)notification;
-    if (!self.ctx || !self.ctx->view) return;
-    NSRect backing = [self.ctx->view convertRectToBacking:self.ctx->view.bounds];
-    self.ctx->width = std::max<uint32_t>(1, static_cast<uint32_t>(backing.size.width));
-    self.ctx->height = std::max<uint32_t>(1, static_cast<uint32_t>(backing.size.height));
-    self.ctx->metal_renderer.set_drawable_size(self.ctx->width, self.ctx->height);
+    sync_drawable_size(self.ctx);
+}
+- (void)windowDidEnterFullScreen:(NSNotification*)notification {
+    (void)notification;
+    if (!self.ctx || !self.ctx->window) return;
+    sync_drawable_size(self.ctx);
+    [self.ctx->window makeFirstResponder:self.ctx->view];
+    [self.ctx->window setAcceptsMouseMovedEvents:YES];
+}
+- (void)windowDidExitFullScreen:(NSNotification*)notification {
+    (void)notification;
+    if (!self.ctx || !self.ctx->window) return;
+    sync_drawable_size(self.ctx);
+    [self.ctx->window makeFirstResponder:self.ctx->view];
+    [self.ctx->window setAcceptsMouseMovedEvents:YES];
+}
+- (void)windowDidChangeBackingProperties:(NSNotification*)notification {
+    (void)notification;
+    sync_drawable_size(self.ctx);
 }
 @end
 
 @implementation AetherMacStreamView
 - (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { (void)event; return YES; }
 - (BOOL)wantsUpdateLayer { return YES; }
 - (CALayer*)makeBackingLayer { return [CAMetalLayer layer]; }
+
+- (void)setFrameSize:(NSSize)newSize {
+    [super setFrameSize:newSize];
+    sync_drawable_size(self.ctx);
+}
+
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    sync_drawable_size(self.ctx);
+}
 
 - (BOOL)pushAbsMouse:(NSEvent*)event requireInside:(BOOL)requireInside {
     if (!self.ctx || self.ctx->mouse_locked.load()) return NO;
@@ -94,27 +130,26 @@
 - (void)rightMouseDragged:(NSEvent*)e { [self mouseMoved:e]; }
 - (void)otherMouseDragged:(NSEvent*)e { [self mouseMoved:e]; }
 
-- (void)mouseDown:(NSEvent*)e {
-    if ([self pushAbsMouse:e requireInside:YES]) [self pushButton:0 pressed:YES];
+- (void)handleMouseBtn:(NSEvent*)e button:(uint8_t)btn pressed:(BOOL)pressed {
+    if (!self.ctx) return;
+    if (self.ctx->mouse_locked.load()) {
+        [self pushButton:btn pressed:pressed];
+        return;
+    }
+    if (pressed) {
+        if ([self pushAbsMouse:e requireInside:YES]) [self pushButton:btn pressed:YES];
+    } else {
+        [self pushAbsMouse:e requireInside:NO];
+        [self pushButton:btn pressed:NO];
+    }
 }
-- (void)mouseUp:(NSEvent*)e {
-    [self pushAbsMouse:e requireInside:NO];
-    [self pushButton:0 pressed:NO];
-}
-- (void)rightMouseDown:(NSEvent*)e {
-    if ([self pushAbsMouse:e requireInside:YES]) [self pushButton:1 pressed:YES];
-}
-- (void)rightMouseUp:(NSEvent*)e {
-    [self pushAbsMouse:e requireInside:NO];
-    [self pushButton:1 pressed:NO];
-}
-- (void)otherMouseDown:(NSEvent*)e {
-    if ([self pushAbsMouse:e requireInside:YES]) [self pushButton:2 pressed:YES];
-}
-- (void)otherMouseUp:(NSEvent*)e {
-    [self pushAbsMouse:e requireInside:NO];
-    [self pushButton:2 pressed:NO];
-}
+
+- (void)mouseDown:(NSEvent*)e { [self handleMouseBtn:e button:0 pressed:YES]; }
+- (void)mouseUp:(NSEvent*)e { [self handleMouseBtn:e button:0 pressed:NO]; }
+- (void)rightMouseDown:(NSEvent*)e { [self handleMouseBtn:e button:1 pressed:YES]; }
+- (void)rightMouseUp:(NSEvent*)e { [self handleMouseBtn:e button:1 pressed:NO]; }
+- (void)otherMouseDown:(NSEvent*)e { [self handleMouseBtn:e button:2 pressed:YES]; }
+- (void)otherMouseUp:(NSEvent*)e { [self handleMouseBtn:e button:2 pressed:NO]; }
 
 - (void)scrollWheel:(NSEvent*)e {
     if (!self.ctx) return;

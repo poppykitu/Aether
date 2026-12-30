@@ -46,6 +46,12 @@
     return self;
 }
 
+- (NSView*)hitTest:(NSPoint)point {
+    (void)point;
+    // Always let mouse clicks pass through the HUD pill to the streamed Windows desktop.
+    return nil;
+}
+
 - (void)applyHudData:(const AetherMacHudData*)data {
     if (!data || !data->visible) {
         self.hidden = YES;
