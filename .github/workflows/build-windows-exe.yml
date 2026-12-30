@@ -49,6 +49,16 @@ jobs:
         shell: pwsh
         run: ./scripts/build-setup.ps1 -SkipAppBuild -IncludeCli
 
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aether-windows-exes
+          path: |
+            target/release/bundle/Aether-Setup.exe
+            target/release/aether-windows.exe
+            target/release/aether-client.exe
+            target/release/aether-host.exe
+
       - name: Upload Windows EXE assets to Release
         shell: pwsh
         env:
@@ -66,5 +76,8 @@ jobs:
               throw "Expected build artifact missing: $file"
             }
           }
-          gh release upload $TAG @assets --clobber
-          Write-Host "Uploaded Windows EXE assets to release $TAG"
+          gh release upload "$env:TAG" @assets --clobber
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh release upload failed with exit code $LASTEXITCODE"
+          }
+          Write-Host "Uploaded Windows EXE assets to release $env:TAG"
