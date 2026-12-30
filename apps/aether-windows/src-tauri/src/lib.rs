@@ -1,9 +1,18 @@
 pub mod autostart;
+#[cfg(target_os = "macos")]
+pub mod autostart_mac;
+#[cfg(target_os = "windows")]
+pub mod autostart_win;
 pub mod commands;
+pub mod file_logger;
 pub mod host_ipc;
 pub mod oauth;
+pub mod platform;
 pub mod single_instance;
 pub mod state;
+mod state_host;
+mod state_inner;
+mod state_types;
 pub mod tray;
 
 use state::AppState;
@@ -70,7 +79,27 @@ pub fn run() {
             commands::toggle_host,
             commands::regenerate_lan_pin,
             commands::probe_network_quality,
+            commands::clear_logs,
+            commands::open_log_file,
+            commands::get_log_file_path,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Aether Tauri v2 application");
+        .build(tauri::generate_context!())
+        .expect("error while building Aether Tauri v2 application")
+        .run(|app_handle, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows, ..
+            } = event
+            {
+                if !has_visible_windows {
+                    if let Some(window) = app_handle.get_webview_window("main") {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app_handle, event);
+        });
 }

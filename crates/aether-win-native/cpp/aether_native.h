@@ -39,6 +39,15 @@ int32_t aether_vdd_detach(uint32_t display_id);
 int32_t aether_vdd_set_physical_monitors(bool enabled);
 
 // --- DXGI Desktop Duplication Capture (Zero-Copy ID3D11Texture2D) ---
+typedef struct {
+    uint32_t output_index;
+    uint32_t width;
+    uint32_t height;
+    bool is_primary;
+    char name[64];
+} AetherDxgiDisplayInfo;
+
+int32_t aether_capture_list_displays(AetherDxgiDisplayInfo* out_items, uint32_t cap);
 AetherCaptureCtx* aether_capture_create(uint32_t output_index);
 /// Acquires the next desktop frame into an internal GPU ID3D11Texture2D.
 /// Returns 0 on new frame, 1 on timeout (no change), negative on error/access lost.

@@ -32,10 +32,13 @@ pub fn setup_tray(app: &App) -> tauri::Result<()> {
                         st.stop_host_process();
                     }
                 }
-                if aether_host::win_service::is_service_running() {
-                    let _ = aether_host::win_service::stop_service();
+                #[cfg(target_os = "windows")]
+                {
+                    if aether_host::win_service::is_service_running() {
+                        let _ = aether_host::win_service::stop_service();
+                    }
+                    aether_host::win_backend::detach_virtual_display();
                 }
-                aether_host::win_backend::detach_virtual_display();
                 app.exit(0);
             }
             _ => {}

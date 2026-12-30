@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_library(aether_win_native STATIC
     aether_native.cpp
+    display_enum.cpp
     dxgi_capture.cpp
     nvenc_encoder.cpp
     d3d11_renderer.cpp

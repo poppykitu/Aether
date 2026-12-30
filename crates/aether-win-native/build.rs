@@ -2,6 +2,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/CMakeLists.txt");
     println!("cargo:rerun-if-changed=cpp/aether_native.h");
     println!("cargo:rerun-if-changed=cpp/aether_native.cpp");
+    println!("cargo:rerun-if-changed=cpp/display_enum.cpp");
     println!("cargo:rerun-if-changed=cpp/dxgi_capture.cpp");
     println!("cargo:rerun-if-changed=cpp/nvenc_encoder.cpp");
     println!("cargo:rerun-if-changed=cpp/d3d11_renderer.cpp");

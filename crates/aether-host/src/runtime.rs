@@ -1,23 +1,42 @@
-use crate::ipc::{spawn_command_handler, HostEventSink};
+#[cfg(target_os = "windows")]
+use crate::ipc::spawn_command_handler;
+use crate::ipc::HostEventSink;
+#[cfg(target_os = "windows")]
 use crate::security::{ApprovalGate, LanPinGate};
+#[cfg(target_os = "windows")]
 use crate::session::{perform_host_handshake, run_session, HandshakeOutcome};
-use crate::signaling::{spawn_signaling_task, PendingAuthMap, SignalingEndpointConfig};
+#[cfg(target_os = "windows")]
+use crate::signaling::{spawn_signaling_task, PendingAuthMap};
+use crate::signaling::SignalingEndpointConfig;
+#[cfg(target_os = "windows")]
 use aether_nat::mdns::{send_lan_beacon, LanBeacon};
+#[cfg(target_os = "windows")]
 use aether_nat::stun::is_stun_binding_response;
+#[cfg(target_os = "windows")]
 use aether_nat::tune_low_latency_udp_socket;
+#[cfg(target_os = "windows")]
 use aether_proto::{
-    encode_packet, AetherKeypair, HostCommand, HostConfig, HostEvent, PacketHeader, PacketType,
+    encode_packet, AetherKeypair, PacketHeader, PacketType,
 };
+use aether_proto::{HostCommand, HostConfig, HostEvent};
+#[cfg(target_os = "windows")]
 use aether_win_native::InputInjector;
+#[cfg(target_os = "windows")]
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
+#[cfg(target_os = "windows")]
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+#[cfg(target_os = "windows")]
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+#[cfg(target_os = "windows")]
 use std::sync::{Arc, Mutex, RwLock};
+#[cfg(target_os = "windows")]
 use std::time::Duration;
+#[cfg(target_os = "windows")]
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
+#[cfg(target_os = "windows")]
 use tracing::info;
 
 /// Options for running the Aether host service (either in-process inside `aether-windows` or CLI).
@@ -31,6 +50,7 @@ pub struct HostRuntimeOptions {
     pub initial_config: HostConfig,
 }
 
+#[cfg(target_os = "windows")]
 fn build_lan_pin_gate(cfg: &HostConfig) -> LanPinGate {
     let pin = cfg
         .lan_pin
@@ -40,7 +60,21 @@ fn build_lan_pin_gate(cfg: &HostConfig) -> LanPinGate {
     LanPinGate::new(cfg.direct_lan_enabled, pin)
 }
 
+#[cfg(not(target_os = "windows"))]
+pub async fn run_host(
+    _opts: HostRuntimeOptions,
+    sink: HostEventSink,
+    _cmd_rx: mpsc::UnboundedReceiver<HostCommand>,
+) -> anyhow::Result<()> {
+    let msg = "Aether Host is not supported on this OS yet; use Client mode to connect to a Windows host.";
+    sink(HostEvent::Error {
+        message: msg.to_string(),
+    });
+    anyhow::bail!("{msg}");
+}
+
 /// Runs the Aether Windows host loop until `HostCommand::Shutdown` or channel close.
+#[cfg(target_os = "windows")]
 pub async fn run_host(
     opts: HostRuntimeOptions,
     sink: HostEventSink,

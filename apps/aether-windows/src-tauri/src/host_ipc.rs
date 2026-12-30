@@ -1,13 +1,19 @@
 use crate::state::{ActiveSessionView, AppState, PendingApprovalView, SessionStatsView};
-use aether_proto::{ClientPermissions, HostCommand, HostEvent, HOST_PIPE_NAME};
+#[cfg(target_os = "windows")]
+use aether_proto::HOST_PIPE_NAME;
+use aether_proto::{ClientPermissions, HostCommand, HostEvent};
+#[cfg(target_os = "windows")]
 use std::time::Duration;
 use tauri::AppHandle;
+#[cfg(target_os = "windows")]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(target_os = "windows")]
 use tokio::net::windows::named_pipe::ClientOptions;
 use tokio::sync::mpsc;
 
 /// Connects to the `SYSTEM` `AetherService` Named Pipe (`\\.\pipe\AetherHostIpc`) and bridges
 /// `HostCommand` / `HostEvent` streams.
+#[cfg(target_os = "windows")]
 pub fn spawn_service_pipe_client(
     ev_tx: mpsc::UnboundedSender<HostEvent>,
     mut cmd_rx: mpsc::UnboundedReceiver<HostCommand>,
@@ -63,6 +69,16 @@ pub fn spawn_service_pipe_client(
                 }
             }
         }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn spawn_service_pipe_client(
+    ev_tx: mpsc::UnboundedSender<HostEvent>,
+    _cmd_rx: mpsc::UnboundedReceiver<HostCommand>,
+) {
+    let _ = ev_tx.send(HostEvent::Error {
+        message: "AetherService Named Pipe chỉ khả dụng trên Windows.".into(),
     });
 }
 

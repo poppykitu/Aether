@@ -44,6 +44,7 @@ pub fn build_android_caps_json(
             None
         },
         encode_scale_pct: Some(encode_scale_pct.clamp(50, 100)),
+        display_index: None,
     };
     serde_json::to_string(&caps).unwrap_or_default()
 }

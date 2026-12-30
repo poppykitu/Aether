@@ -149,9 +149,9 @@ export const CoopInvitesView: React.FC<CoopInvitesViewProps> = ({
             </p>
           </div>
           <div className="space-y-1">
-            <div className="font-medium text-[#ECEEF2]">Đầu vào gốc Windows</div>
+            <div className="font-medium text-[#ECEEF2]">Điều khiển native đa nền tảng</div>
             <p className="text-[#8B90A0] leading-relaxed">
-              Hỗ trợ tay cầm Xbox 360 ảo có rung, cảm ứng đa điểm, bàn phím scancode và âm thanh 2 chiều.
+              macOS sử dụng VideoToolbox + Metal + CoreAudio; Windows hỗ trợ VDD, tay cầm Xbox 360 ảo và cảm ứng đa điểm.
             </p>
           </div>
           <div className="space-y-1">

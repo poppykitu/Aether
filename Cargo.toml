@@ -8,6 +8,7 @@ members = [
     "crates/aether-client",
     "crates/aether-client-core",
     "crates/aether-win-native",
+    "crates/aether-mac-native",
     "crates/aether-android-jni",
     "crates/aether-setup",
     "apps/aether-windows/src-tauri",

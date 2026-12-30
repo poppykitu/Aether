@@ -63,6 +63,7 @@ name = "aether-client"
 version = "0.1.0"
 dependencies = [
  "aether-client-core",
+ "aether-mac-native",
  "aether-nat",
  "aether-proto",
  "aether-win-native",
@@ -109,6 +110,13 @@ dependencies = [
  "tracing-subscriber",
  "vigem-client",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "aether-mac-native"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

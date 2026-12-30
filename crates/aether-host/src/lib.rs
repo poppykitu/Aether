@@ -4,8 +4,10 @@ pub mod ipc;
 pub mod permissions;
 pub mod runtime;
 pub mod security;
+#[cfg(target_os = "windows")]
 pub mod session;
 pub mod signaling;
+#[cfg(target_os = "windows")]
 pub mod win_backend;
 #[cfg(target_os = "windows")]
 pub mod win_service;

@@ -8,7 +8,6 @@ license.workspace = true
 aether-proto = { path = "../aether-proto" }
 aether-client-core = { path = "../aether-client-core" }
 aether-nat = { path = "../aether-nat" }
-aether-win-native = { path = "../aether-win-native" }
 anyhow.workspace = true
 tokio.workspace = true
 serde.workspace = true
@@ -18,3 +17,9 @@ tracing-subscriber.workspace = true
 rand.workspace = true
 socket2 = "0.6"
 base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+aether-win-native = { path = "../aether-win-native" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+aether-mac-native = { path = "../aether-mac-native" }

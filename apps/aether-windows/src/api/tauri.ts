@@ -41,6 +41,9 @@ export const aetherApi = {
   toggleHost: (enable: boolean) => invoke<UiStateSnapshot>("toggle_host", { enable }),
   regenerateLanPin: () => invoke<string>("regenerate_lan_pin"),
   probeNetworkQuality: () => invoke<NetworkProbeResult>("probe_network_quality"),
+  clearLogs: () => invoke<void>("clear_logs"),
+  getLogFilePath: () => invoke<string | null>("get_log_file_path"),
+  openLogFile: () => invoke<void>("open_log_file"),
   onStateUpdated: (cb: (snap: UiStateSnapshot) => void): Promise<UnlistenFn> =>
     listen<UiStateSnapshot>(STATE_EVENT, (event) => cb(event.payload)),
 };

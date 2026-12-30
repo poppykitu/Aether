@@ -1,115 +1,46 @@
+pub mod config;
+#[cfg(target_os = "macos")]
+pub mod mac_runner;
+#[cfg(target_os = "macos")]
+mod mac_settings;
+#[cfg(target_os = "macos")]
+mod mac_shortcuts;
+#[cfg(target_os = "macos")]
+mod mac_stream_pump;
+#[cfg(target_os = "macos")]
+mod mac_ui;
+mod media;
+
+pub use config::{build_client_capabilities, ClientConfig};
+
+use crate::media::{handle_audio_frame, map_native_input};
 use aether_client_core::{
     connect_to_host, perform_client_handshake, AbrFeedbackTracker, ClientEvent,
-    ClientHandshakeParams, ConnectParams, ConnectTarget, StreamSession,
+    ClientHandshakeParams, ConnectParams, StreamSession,
 };
-use aether_proto::{
-    encode_pin_ready_tag, AetherKeypair, ControllerKind, DecoderCapabilities, GamepadState,
-    InputEvent, OpusAudioDecoder, VideoCodec,
+#[cfg(target_os = "macos")]
+use aether_mac_native::{
+    client_screen_size, decoder_is_supported, gamepad_rumble, AetherCodec, AudioPlayer,
+    NativeRenderer,
 };
+#[cfg(target_os = "windows")]
 use aether_win_native::{
-    client_screen_size, decoder_is_supported, gamepad_rumble, AetherClientInputEvent, AetherCodec,
-    AudioPlayer, NativeRenderer,
+    client_screen_size, decoder_is_supported, gamepad_rumble, AetherCodec, AudioPlayer,
+    NativeRenderer,
 };
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
+use aether_proto::{encode_pin_ready_tag, AetherKeypair, OpusAudioDecoder, VideoCodec};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
-
-/// Configuration for running an Aether Windows streaming client session.
-#[derive(Debug, Clone)]
-pub struct ClientConfig {
-    pub target: ConnectTarget,
-    pub max_fps: u32,
-    pub codec_pref: String,
-    pub resolution: String,
-    pub use_vdd: bool,
-    pub lan_pin: Option<String>,
-    pub window_title: String,
-    pub auto_reconnect: bool,
-    pub max_reconnect_attempts: u32,
-    pub stop_flag: Option<Arc<AtomicBool>>,
-}
-
-impl Default for ClientConfig {
-    fn default() -> Self {
-        Self {
-            target: ConnectTarget::LanDiscover {
-                timeout: Duration::from_secs(10),
-            },
-            max_fps: 120,
-            codec_pref: "auto".into(),
-            resolution: "native".into(),
-            use_vdd: true,
-            lan_pin: None,
-            window_title: "Aether Stream".into(),
-            auto_reconnect: true,
-            max_reconnect_attempts: 3,
-            stop_flag: None,
-        }
-    }
-}
-
-/// Builds `DecoderCapabilities` from hardware support and user stream preferences.
-pub fn build_client_capabilities(
-    hw_av1: bool,
-    hw_hevc: bool,
-    hw_h264: bool,
-    screen_size: (u32, u32),
-    cfg: &ClientConfig,
-) -> DecoderCapabilities {
-    let pref = cfg.codec_pref.trim().to_ascii_lowercase();
-    let mut hw_codecs = Vec::new();
-    match pref.as_str() {
-        "av1" if hw_av1 => hw_codecs.push(VideoCodec::Av1),
-        "hevc" | "h265" if hw_hevc => hw_codecs.push(VideoCodec::Hevc),
-        "h264" if hw_h264 => hw_codecs.push(VideoCodec::H264),
-        _ => {
-            if hw_av1 {
-                hw_codecs.push(VideoCodec::Av1);
-            }
-            if hw_hevc {
-                hw_codecs.push(VideoCodec::Hevc);
-            }
-            if hw_h264 || hw_codecs.is_empty() {
-                hw_codecs.push(VideoCodec::H264);
-            }
-        }
-    }
-    if hw_codecs.is_empty() {
-        hw_codecs.push(VideoCodec::H264);
-    }
-
-    let (max_width, max_height) = match cfg.resolution.trim().to_ascii_lowercase().as_str() {
-        "1440p" => (2560, 1440),
-        "1080p" => (1920, 1080),
-        "720p" => (1280, 720),
-        _ => (screen_size.0.max(1280), screen_size.1.max(720)),
-    };
-
-    DecoderCapabilities {
-        hw_codecs,
-        supports_10bit: true,
-        supports_hdr: false,
-        supports_444: true,
-        max_width,
-        max_height,
-        max_fps: cfg.max_fps.clamp(30, 240),
-        use_vdd: cfg.use_vdd,
-        max_bitrate_kbps: None,
-        encode_scale_pct: None,
-    }
-}
 
 enum LoopExit {
     UserClosed,
     ConnectionLost,
 }
 
-/// Connects to the configured host, performs Noise_XX handshake, opens the native D3D11VA
+/// Connects to the configured host, performs Noise_XX handshake, opens the native
 /// viewport, and pumps video/audio/input until the user closes the window.
-/// Automatically retries with backoff on transient disconnects when `cfg.auto_reconnect` is set.
+/// On macOS, prefer [`mac_runner::run_client_macos`] so AppKit runs on the main thread.
 pub async fn run_client(cfg: ClientConfig) -> anyhow::Result<()> {
     let max_attempts = if cfg.auto_reconnect {
         cfg.max_reconnect_attempts.saturating_add(1)
@@ -127,30 +58,24 @@ pub async fn run_client(cfg: ClientConfig) -> anyhow::Result<()> {
         }
         match run_client_once(&cfg).await {
             Ok(LoopExit::UserClosed) => return Ok(()),
-            Ok(LoopExit::ConnectionLost) => {
-                if attempt >= max_attempts {
-                    anyhow::bail!("connection lost after {attempt} attempt(s)");
-                }
+            Ok(LoopExit::ConnectionLost) if attempt < max_attempts => {
                 let delay = Duration::from_secs((attempt as u64 * 2).min(6));
                 warn!(
-                    "Host stream stalled/lost; reconnecting (attempt {}/{}) in {:?}...",
+                    "Host stream stalled/lost; reconnecting (attempt {}/{}) in {delay:?}...",
                     attempt + 1,
-                    max_attempts,
-                    delay
+                    max_attempts
                 );
                 tokio::time::sleep(delay).await;
             }
-            Err(e) => {
-                if attempt >= max_attempts {
-                    return Err(e);
-                }
+            Ok(LoopExit::ConnectionLost) => {
+                anyhow::bail!("connection lost after {attempt} attempt(s)");
+            }
+            Err(e) if attempt < max_attempts => {
                 let delay = Duration::from_secs((attempt as u64 * 2).min(6));
-                warn!(
-                    "Connect attempt {attempt}/{max_attempts} failed ({e}); retrying in {:?}...",
-                    delay
-                );
+                warn!("Connect attempt {attempt}/{max_attempts} failed ({e}); retrying in {delay:?}...");
                 tokio::time::sleep(delay).await;
             }
+            Err(e) => return Err(e),
         }
     }
     Ok(())
@@ -228,42 +153,6 @@ async fn run_client_once(cfg: &ClientConfig) -> anyhow::Result<LoopExit> {
     Ok(run_stream_loop(session, renderer, cfg.stop_flag.as_deref()).await)
 }
 
-fn map_native_input(ev: AetherClientInputEvent) -> Option<InputEvent> {
-    match ev.kind {
-        1 => Some(InputEvent::MouseMoveAbsolute {
-            x_norm: ev.x.clamp(0, 65535) as u16,
-            y_norm: ev.y.clamp(0, 65535) as u16,
-        }),
-        2 => Some(InputEvent::MouseMoveRelative { dx: ev.x, dy: ev.y }),
-        3 => Some(InputEvent::MouseButton {
-            button: ev.button,
-            pressed: ev.pressed,
-        }),
-        4 => Some(InputEvent::MouseWheel {
-            delta_x: 0,
-            delta_y: ev.y as i16,
-        }),
-        5 => Some(InputEvent::KeyScancode {
-            scancode: ev.scancode,
-            extended: ev.extended,
-            pressed: ev.pressed,
-        }),
-        6 => Some(InputEvent::Gamepad(GamepadState {
-            player_index: 0,
-            kind: ControllerKind::Xbox360,
-            buttons: ev.gp_buttons,
-            left_trigger: ev.gp_lt,
-            right_trigger: ev.gp_rt,
-            thumb_lx: ev.gp_lx,
-            thumb_ly: ev.gp_ly,
-            thumb_rx: ev.gp_rx,
-            thumb_ry: ev.gp_ry,
-            share_pressed: false,
-        })),
-        _ => None,
-    }
-}
-
 async fn run_stream_loop(
     mut session: StreamSession,
     mut renderer: NativeRenderer,
@@ -273,7 +162,6 @@ async fn run_stream_loop(
     let mut opus_dec = OpusAudioDecoder::new().ok();
     let mut opus_pcm = vec![0i16; 480 * 2];
     let mut last_audio_seq = 0u32;
-
     let mut abr_tracker = AbrFeedbackTracker::new();
     let mut last_stat = Instant::now();
     let mut last_rx = Instant::now();
@@ -296,7 +184,6 @@ async fn run_stream_loop(
                 session.send_input(&pev).await;
             }
         }
-
         for event in session.poll_packets(Duration::from_millis(8)).await {
             match event {
                 ClientEvent::VideoFrame(frame) => {
@@ -329,24 +216,18 @@ async fn run_stream_loop(
                     last_rx = Instant::now();
                     gamepad_rumble(player_index, left_motor, right_motor);
                 }
-                ClientEvent::Pong { .. } => {}
-                ClientEvent::CursorShape { .. } => {}
-                ClientEvent::DecryptError { .. } => {
-                    decrypt_errors += 1;
-                }
+                ClientEvent::Pong { .. } | ClientEvent::CursorShape { .. } => {}
+                ClientEvent::DecryptError { .. } => decrypt_errors += 1,
             }
         }
-
         if frames_decoded > 0 && last_rx.elapsed() >= Duration::from_secs(10) {
             warn!("No packets received from host for 10s; marking connection lost");
             return LoopExit::ConnectionLost;
         }
-
         if last_stat.elapsed() >= Duration::from_secs(2) {
             session.send_keepalive_ping().await;
             let fb = abr_tracker.take_feedback(session.last_completed_frame_id(), 10_000);
             session.send_feedback(&fb).await;
-
             let secs = last_stat.elapsed().as_secs_f32();
             let fps = (frames_decoded - prev_frames) as f32 / secs;
             let fec_ms = if window_frames > 0 {
@@ -369,58 +250,5 @@ async fn run_stream_loop(
             dec_us = 0;
             window_frames = 0;
         }
-    }
-}
-
-fn handle_audio_frame(
-    sequence: u32,
-    pt: &[u8],
-    last_audio_seq: &mut u32,
-    audio_player: &mut Option<AudioPlayer>,
-    opus_dec: &mut Option<OpusAudioDecoder>,
-    opus_pcm: &mut [i16],
-) {
-    if sequence <= *last_audio_seq {
-        return;
-    }
-    let lost = *last_audio_seq > 0 && sequence > *last_audio_seq + 1;
-    *last_audio_seq = sequence;
-    if pt.len() <= 4 {
-        return;
-    }
-    let sample_rate = u32::from_le_bytes([pt[0], pt[1], pt[2], pt[3]]);
-    if audio_player.is_none() {
-        *audio_player = AudioPlayer::new(sample_rate, 2);
-    }
-    if let (Some(ref mut player), Some(ref mut dec)) = (audio_player, opus_dec) {
-        if lost {
-            if let Ok(plc_frames) = dec.decode(&[], opus_pcm, true) {
-                player.write_i16(&opus_pcm[..plc_frames * 2]);
-            }
-        }
-        if let Ok(frames) = dec.decode(&pt[4..], opus_pcm, false) {
-            player.write_i16(&opus_pcm[..frames * 2]);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn client_caps_respects_codec_resolution_and_vdd() {
-        let cfg = ClientConfig {
-            max_fps: 90,
-            codec_pref: "hevc".into(),
-            resolution: "1080p".into(),
-            use_vdd: false,
-            ..Default::default()
-        };
-        let caps = build_client_capabilities(true, true, true, (2560, 1440), &cfg);
-        assert_eq!(caps.hw_codecs, vec![VideoCodec::Hevc]);
-        assert_eq!((caps.max_width, caps.max_height), (1920, 1080));
-        assert_eq!(caps.max_fps, 90);
-        assert!(!caps.use_vdd);
     }
 }
