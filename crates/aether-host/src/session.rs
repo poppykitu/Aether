@@ -192,6 +192,7 @@ pub async fn run_session(
         }
         let acq_timeout_ms = (frame_period.as_millis() as u32 + 2).clamp(6, 18);
         let acq_t0 = Instant::now();
+        let active_output_idx = capture_pool.active_output_idx();
         let Some(capture) = capture_pool.active_mut() else {
             end_reason = EndReason::CaptureError;
             break 'session;
@@ -209,7 +210,7 @@ pub async fn run_session(
             }
             let acq_elapsed_us = acq_t0.elapsed().as_micros();
             stats.acq_us += acq_elapsed_us;
-            if !stats.first_capture_logged { stats.first_capture_logged = true; info!("First DXGI frame captured: {w}x{h} (output_idx={})", capture_pool.active_output_idx()); }
+            if !stats.first_capture_logged { stats.first_capture_logged = true; info!("First DXGI frame captured: {w}x{h} (output_idx={active_output_idx})"); }
             if encoder_device_key != Some((dev as usize, w, h)) { encoder = None; encoder_device_key = Some((dev as usize, w, h)); }
             if encoder.is_none() {
                 let scale_pct = sess.client_caps.encode_scale_pct.unwrap_or(100).clamp(50, 100);
