@@ -1,0 +1,70 @@
+name: Build Windows EXE & Upload to Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag to attach Windows EXE assets to"
+        required: true
+        default: "v0.1.0-macos.1"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/aether-windows/package-lock.json
+
+      - name: Setup Rust stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: npm --prefix apps/aether-windows ci
+
+      - name: Build aether-windows.exe (Tauri release)
+        run: npm --prefix apps/aether-windows run tauri -- build --no-bundle
+
+      - name: Build aether-host.exe, aether-client.exe, aether-setup.exe
+        run: cargo build --release -p aether-host -p aether-client -p aether-setup
+
+      - name: Pack Aether-Setup.exe
+        shell: pwsh
+        run: ./scripts/build-setup.ps1 -SkipAppBuild -IncludeCli
+
+      - name: Upload Windows EXE assets to Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          $assets = @(
+            "target/release/bundle/Aether-Setup.exe",
+            "target/release/aether-windows.exe",
+            "target/release/aether-client.exe",
+            "target/release/aether-host.exe"
+          )
+          foreach ($file in $assets) {
+            if (-not (Test-Path $file)) {
+              throw "Expected build artifact missing: $file"
+            }
+          }
+          gh release upload $TAG @assets --clobber
+          Write-Host "Uploaded Windows EXE assets to release $TAG"
