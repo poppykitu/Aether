@@ -26,6 +26,10 @@ typedef struct AetherEncoderCtx AetherEncoderCtx;
 typedef struct AetherRendererCtx AetherRendererCtx;
 typedef struct AetherAudioCtx AetherAudioCtx;
 
+// --- Shared Touch/Cursor Visibility State ---
+void aether_set_cursor_hidden_by_touch(bool hidden);
+bool aether_get_cursor_hidden_by_touch(void);
+
 // --- Virtual Display Driver (IddCx / SudoVDA) ---
 int32_t aether_vdd_attach(const AetherDisplaySpec* spec);
 int32_t aether_vdd_get_dxgi_output_index(void);
@@ -47,6 +51,33 @@ int32_t aether_capture_acquire_frame(
     uint32_t* out_height
 );
 void aether_capture_release_frame(AetherCaptureCtx* ctx);
+int32_t aether_capture_rebind(AetherCaptureCtx* ctx);
+int32_t aether_capture_repeat_last_frame(
+    AetherCaptureCtx* ctx,
+    void** out_d3d11_device,
+    void** out_d3d11_texture,
+    uint32_t* out_width,
+    uint32_t* out_height
+);
+bool aether_capture_get_desktop_rect(
+    AetherCaptureCtx* ctx,
+    int32_t* left,
+    int32_t* top,
+    int32_t* right,
+    int32_t* bottom
+);
+/// Copies the latest captured cursor shape as RGBA32 if its generation > `*last_gen`.
+/// Returns 1 when a new shape was written, 0 if unchanged, negative if buffer too small.
+int32_t aether_capture_take_cursor_shape(
+    AetherCaptureCtx* ctx,
+    uint64_t* in_out_gen,
+    uint32_t* out_width,
+    uint32_t* out_height,
+    uint32_t* out_hotspot_x,
+    uint32_t* out_hotspot_y,
+    uint8_t* out_rgba,
+    uint32_t out_rgba_cap
+);
 void aether_capture_destroy(AetherCaptureCtx* ctx);
 
 // --- Hardware Video Encoder (D3D11 Zero-Copy -> NVENC/HW MFT) ---
@@ -55,6 +86,17 @@ AetherEncoderCtx* aether_encoder_create(
     void* d3d11_device,
     uint32_t width,
     uint32_t height,
+    uint32_t fps,
+    uint32_t bitrate_kbps,
+    AetherCodec codec,
+    bool ten_bit
+);
+AetherEncoderCtx* aether_encoder_create_scaled(
+    void* d3d11_device,
+    uint32_t in_width,
+    uint32_t in_height,
+    uint32_t out_width,
+    uint32_t out_height,
     uint32_t fps,
     uint32_t bitrate_kbps,
     AetherCodec codec,
@@ -137,6 +179,15 @@ int32_t aether_audio_loopback_read_i16(AetherAudioCtx* ctx, int16_t* out_pcm, ui
 void aether_audio_loopback_destroy(AetherAudioCtx* ctx);
 
 AetherAudioRenderCtx* aether_audio_render_create(uint32_t sample_rate, uint16_t channels);
+AetherAudioRenderCtx* aether_audio_render_create_for_device(
+    uint32_t sample_rate,
+    uint16_t channels,
+    const char* preferred_name_utf8,
+    bool virtual_cable_only,
+    char* out_selected_name_utf8,
+    uint32_t out_name_cap
+);
+int32_t aether_audio_list_render_devices(char* out_json_utf8, uint32_t out_cap);
 int32_t aether_audio_render_write_i16(AetherAudioRenderCtx* ctx, const int16_t* pcm, uint32_t frames);
 void aether_audio_render_destroy(AetherAudioRenderCtx* ctx);
 
@@ -146,6 +197,11 @@ AetherAudioCtx* aether_audio_mic_create(void);
 // --- Windows Clipboard UTF-8 Text ---
 int32_t aether_clipboard_get_text(char* out_utf8, uint32_t cap);
 int32_t aether_clipboard_set_text(const char* utf8_text);
+
+// --- Windows Tablet Mode Registry Override (Backup & Restore) ---
+bool aether_tablet_mode_apply(void);
+void aether_tablet_mode_restore(void);
+void aether_tablet_mode_recover_if_orphaned(void);
 
 #ifdef __cplusplus
 }

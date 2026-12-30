@@ -1,0 +1,3743 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aether Studio Setup</title>
+  <style>
+    /* ==========================================================================
+       1. DESIGN SYSTEM TOKENS (Strict 60-30-10 + Single Safety Exception)
+       Auto-adapts to OS Light/Dark mode via @media (prefers-color-scheme: dark)
+       ========================================================================== */
+    :root {
+      color-scheme: light dark;
+
+      /* 60% Dominant Surface (Main Content Pane) */
+      --surface-main: #FFFFFF;
+
+      /* 30% Secondary Surface (Unified L-Chrome: Title Bar + Left Sidebar) */
+      --surface-chrome: #F4F5F7;
+      --surface-subtle: #F8F9FB;
+      --surface-hover: rgba(15, 23, 42, 0.05);
+      --surface-active: rgba(15, 23, 42, 0.08);
+      --backdrop-canvas: #E8EBEF;
+
+      /* 30% Borders & Typography */
+      --border: #E2E5EA;
+      --border-strong: #CBD2DC;
+      --text-primary: #0F172A;
+      --text-muted: #64748B;
+
+      /* 10% Accent (Cobalt Blue) */
+      --accent: #2563EB;
+      --accent-hover: #1D4ED8;
+      --accent-tint: #EFF6FF;
+      --accent-ring: rgba(37, 99, 235, 0.28);
+
+      /* Single Safety Exception (Hold-to-Confirm Destructive Controls ONLY) */
+      --destructive: #DC2626;
+      --destructive-tint: rgba(220, 38, 38, 0.07);
+      --destructive-border: rgba(220, 38, 38, 0.36);
+
+      /* Floating Dark Tooltip (License Validation) */
+      --tooltip-bg: #0F172A;
+      --tooltip-text: #F8FAFC;
+      --tooltip-border: #1E293B;
+
+      /* Elevation & Overlay */
+      --window-shadow: 0 24px 64px -16px rgba(15, 23, 42, 0.18), 0 4px 16px -4px rgba(15, 23, 42, 0.08);
+      --modal-scrim: rgba(15, 23, 42, 0.38);
+      --modal-shadow: 0 20px 48px -12px rgba(15, 23, 42, 0.24);
+
+      /* Radius Scale (8pt Grid) */
+      --radius-window: 12px;
+      --radius-junction: 14px;
+      --radius-card: 10px;
+      --radius-control: 8px;
+      --radius-sm: 6px;
+
+      /* Typography */
+      --font-sans: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      --font-mono: "Cascadia Mono", "Consolas", "SFMono-Regular", ui-monospace, monospace;
+
+      /* Motion */
+      --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --surface-main: #121316;
+        --surface-chrome: #1B1D22;
+        --surface-subtle: #16181D;
+        --surface-hover: rgba(248, 250, 252, 0.06);
+        --surface-active: rgba(248, 250, 252, 0.1);
+        --backdrop-canvas: #0A0B0E;
+
+        --border: #2A2D36;
+        --border-strong: #393E4A;
+        --text-primary: #F8FAFC;
+        --text-muted: #94A3B8;
+
+        --accent: #3B82F6;
+        --accent-hover: #60A5FA;
+        --accent-tint: rgba(59, 130, 246, 0.14);
+        --accent-ring: rgba(59, 130, 246, 0.35);
+
+        --destructive: #DC2626;
+        --destructive-tint: rgba(220, 38, 38, 0.14);
+        --destructive-border: rgba(220, 38, 38, 0.45);
+
+        --tooltip-bg: #0F172A;
+        --tooltip-text: #F8FAFC;
+        --tooltip-border: #334155;
+
+        --window-shadow: 0 28px 72px -16px rgba(0, 0, 0, 0.64), 0 4px 16px -4px rgba(0, 0, 0, 0.4);
+        --modal-scrim: rgba(0, 0, 0, 0.58);
+        --modal-shadow: 0 24px 56px -12px rgba(0, 0, 0, 0.65);
+      }
+    }
+
+    /* ==========================================================================
+       2. BASE RESET & VIEWPORT HOSTING
+       ========================================================================== */
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: var(--text-primary);
+      background: var(--backdrop-canvas);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      user-select: none;
+    }
+
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    button, input {
+      font-family: inherit;
+      font-size: inherit;
+      color: inherit;
+    }
+
+    button:focus-visible,
+    input:focus-visible,
+    [tabindex]:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+    }
+
+    /* ==========================================================================
+       3. FIXED 820 x 540px WINDOW FRAME & UNIFIED L-CHROME
+       ========================================================================== */
+    .installer-window {
+      position: relative;
+      width: 820px;
+      height: 540px;
+      border-radius: var(--radius-window);
+      background: var(--surface-chrome);
+      border: 1px solid var(--border);
+      box-shadow: var(--window-shadow);
+      overflow: hidden;
+      display: grid;
+      grid-template-columns: 224px 1fr;
+      grid-template-rows: 44px 1fr;
+    }
+
+    /* Seamless Title Bar (44px, spans full width, zero bottom divider) */
+    .title-bar {
+      grid-column: 1 / -1;
+      grid-row: 1;
+      height: 44px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 8px 0 16px;
+      background: transparent;
+      -webkit-app-region: drag;
+    }
+
+    .title-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .title-text {
+      font-size: 12.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--text-primary);
+      white-space: nowrap;
+    }
+
+    .window-controls {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      -webkit-app-region: no-drag;
+    }
+
+    /* Monochrome neutral window controls (no red close hover) */
+    .win-btn {
+      width: 34px;
+      height: 28px;
+      border: none;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+    }
+
+    .win-btn:hover {
+      background: var(--surface-hover);
+      color: var(--text-primary);
+    }
+
+    .win-btn:active {
+      background: var(--surface-active);
+    }
+
+    /* Left Sidebar (224px, seamlessly merged with Title Bar) */
+    .sidebar {
+      grid-column: 1;
+      grid-row: 2;
+      width: 224px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 8px 12px 16px;
+      background: transparent;
+    }
+
+    .sidebar-top {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .version-badge {
+      display: inline-flex;
+      align-items: center;
+      align-self: flex-start;
+      margin-left: 12px;
+      padding: 4px 8px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-main);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      line-height: 1.2;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Pixel-Perfect Stepper */
+    .stepper {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .step-item {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 9px 12px;
+      border-radius: var(--radius-control);
+      color: var(--text-muted);
+      transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out);
+    }
+
+    .step-item.is-active {
+      background: var(--surface-main);
+      color: var(--text-primary);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+
+    .step-item.is-completed {
+      color: var(--text-primary);
+    }
+
+    .step-indicator {
+      width: 24px;
+      height: 24px;
+      flex: 0 0 24px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .step-meta {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .step-label {
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1.25;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .step-item.is-active .step-label {
+      font-weight: 600;
+    }
+
+    .step-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      line-height: 1.3;
+      margin-top: 1px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* ==========================================================================
+       4. MAIN CONTENT PANE (60% Dominant Surface, 14px Inner Top-Left Junction)
+       ========================================================================== */
+    .main-pane {
+      grid-column: 2;
+      grid-row: 2;
+      background: var(--surface-main);
+      border-top-left-radius: var(--radius-junction);
+      border-top: 1px solid var(--border);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .pane-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 28px 32px 20px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .pane-body::-webkit-scrollbar,
+    .eula-box::-webkit-scrollbar,
+    .log-panel::-webkit-scrollbar {
+      width: 6px;
+    }
+
+    .pane-body::-webkit-scrollbar-thumb,
+    .eula-box::-webkit-scrollbar-thumb,
+    .log-panel::-webkit-scrollbar-thumb {
+      background: var(--border-strong);
+      border-radius: 999px;
+    }
+
+    .pane-body::-webkit-scrollbar-track,
+    .eula-box::-webkit-scrollbar-track,
+    .log-panel::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .step-view {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      animation: viewEnter 180ms var(--ease-out);
+    }
+
+    @keyframes viewEnter {
+      from {
+        opacity: 0;
+        transform: translateY(4px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    .pane-footer {
+      height: 64px;
+      flex: 0 0 64px;
+      padding: 0 32px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--surface-main);
+    }
+
+    .footer-left,
+    .footer-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* ==========================================================================
+       5. TYPOGRAPHY & SHARED CONTENT PRIMITIVES
+       ========================================================================== */
+    .hero-header {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+
+    .hero-title-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    h1.step-heading {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+      color: var(--text-primary);
+    }
+
+    .step-desc {
+      margin: 6px 0 0;
+      font-size: 13px;
+      line-height: 1.55;
+      color: var(--text-muted);
+    }
+
+    .section-header {
+      margin-bottom: 16px;
+    }
+
+    .section-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-primary);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Accent Badges (6px radius, Cobalt Blue tint) */
+    .accent-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      align-self: flex-start;
+      padding: 3px 9px;
+      border-radius: var(--radius-sm);
+      background: var(--accent-tint);
+      color: var(--accent);
+      font-size: 11.5px;
+      font-weight: 600;
+      line-height: 1.3;
+    }
+
+    /* 2x2 Info Grid (Install Overview) */
+    .info-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 20px;
+    }
+
+    .info-card {
+      padding: 13px 15px;
+      border-radius: var(--radius-card);
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .info-label {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+
+    .info-value {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* ==========================================================================
+       6. BUTTONS & 3-SECOND HOLD-TO-CONFIRM DESTRUCTIVE CONTROL
+       ========================================================================== */
+    .btn {
+      height: 36px;
+      padding: 0 16px;
+      border-radius: var(--radius-control);
+      font-size: 13px;
+      font-weight: 600;
+      line-height: 1;
+      border: 1px solid transparent;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 150ms var(--ease-out),
+                  border-color 150ms var(--ease-out),
+                  color 150ms var(--ease-out),
+                  opacity 150ms var(--ease-out),
+                  transform 100ms var(--ease-out);
+    }
+
+    .btn:active:not(:disabled):not([aria-disabled="true"]) {
+      transform: translateY(0.5px);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #FFFFFF;
+      min-width: 96px;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
+
+    /* License-guarded Next button remains clickable at 0.52 opacity */
+    .btn-primary.is-soft-disabled {
+      opacity: 0.52;
+      cursor: pointer;
+    }
+
+    .btn-primary.is-soft-disabled:hover {
+      background: var(--accent);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-secondary {
+      background: var(--surface-main);
+      border-color: var(--border);
+      color: var(--text-primary);
+    }
+
+    .btn-secondary:hover:not(:disabled) {
+      background: var(--surface-chrome);
+      border-color: var(--border-strong);
+    }
+
+    .btn-secondary:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-ghost {
+      background: transparent;
+      color: var(--text-muted);
+      padding: 0 12px;
+    }
+
+    .btn-ghost:hover:not(:disabled) {
+      background: var(--surface-hover);
+      color: var(--text-primary);
+    }
+
+    .btn-compact {
+      height: 32px;
+      padding: 0 12px;
+      font-size: 12px;
+    }
+
+    /* 3-Second Hold-to-Confirm Destructive Button (#DC2626 ONLY) */
+    .btn-hold-destructive {
+      position: relative;
+      height: 36px;
+      min-width: 158px;
+      padding: 0 18px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--destructive-border);
+      background: var(--destructive-tint);
+      overflow: hidden;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      --hold-pct: 0%;
+      transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+    }
+
+    .modal-actions .btn-hold-destructive {
+      min-width: 136px;
+    }
+
+    .btn-hold-destructive:hover {
+      border-color: var(--destructive);
+    }
+
+    .btn-hold-destructive:focus-visible {
+      outline: 2px solid var(--destructive);
+      outline-offset: 2px;
+    }
+
+    .hold-fill {
+      position: absolute;
+      inset: 0;
+      width: var(--hold-pct);
+      background: var(--destructive);
+      pointer-events: none;
+      will-change: width;
+    }
+
+    .hold-layer {
+      position: relative;
+      z-index: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+
+    .hold-layer-base {
+      color: var(--destructive);
+    }
+
+    /* Inverted white text layer clipped precisely to the advancing red fill */
+    .hold-layer-inverse {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      color: #FFFFFF;
+      clip-path: inset(0 calc(100% - var(--hold-pct)) 0 0);
+      will-change: clip-path;
+    }
+
+    .hold-timer {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      opacity: 0.92;
+      min-width: 30px;
+      text-align: right;
+    }
+
+    /* ==========================================================================
+       7. LICENSE STEP: EULA, CHECKBOX VALIDATION SHAKE, PULSE, POP & TOOLTIP
+       ========================================================================== */
+    .eula-box {
+      height: 212px;
+      overflow-y: auto;
+      padding: 15px 18px;
+      border-radius: var(--radius-card);
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      font-size: 12px;
+      line-height: 1.62;
+      color: var(--text-muted);
+      user-select: text;
+    }
+
+    .eula-box h2 {
+      margin: 0 0 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .eula-box h3 {
+      margin: 12px 0 4px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .eula-box p {
+      margin: 0 0 8px;
+    }
+
+    .license-accept-wrap {
+      position: relative;
+      margin-top: 16px;
+    }
+
+    .license-tooltip {
+      position: absolute;
+      bottom: calc(100% + 10px);
+      left: 0;
+      background: var(--tooltip-bg);
+      color: var(--tooltip-text);
+      border: 1px solid var(--tooltip-border);
+      border-radius: var(--radius-control);
+      padding: 7px 12px;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.35;
+      white-space: nowrap;
+      box-shadow: 0 8px 20px rgba(15, 23, 42, 0.22);
+      opacity: 0;
+      transform: translateY(4px);
+      pointer-events: none;
+      transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out);
+      z-index: 10;
+    }
+
+    .license-tooltip::after {
+      content: "";
+      position: absolute;
+      top: 100%;
+      left: 18px;
+      width: 8px;
+      height: 8px;
+      background: var(--tooltip-bg);
+      border-right: 1px solid var(--tooltip-border);
+      border-bottom: 1px solid var(--tooltip-border);
+      transform: translateY(-4px) rotate(45deg);
+    }
+
+    .license-tooltip.is-visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .license-box {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      padding: 11px 14px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--border);
+      background: var(--surface-main);
+      cursor: pointer;
+      transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
+    }
+
+    .license-box:hover {
+      border-color: var(--border-strong);
+      background: var(--surface-subtle);
+    }
+
+    .license-box.is-shaking {
+      animation:
+        licenseShake 420ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both,
+        licensePulse 1100ms ease-out both;
+    }
+
+    @keyframes licenseShake {
+      0%, 100% { transform: translateX(0); }
+      15% { transform: translateX(-6px); }
+      32% { transform: translateX(6px); }
+      48% { transform: translateX(-5px); }
+      66% { transform: translateX(4px); }
+      82% { transform: translateX(-2px); }
+    }
+
+    @keyframes licensePulse {
+      0% {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px var(--accent-ring);
+      }
+      55% {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 2px var(--accent-ring);
+      }
+      100% {
+        border-color: var(--border);
+        box-shadow: 0 0 0 0 transparent;
+      }
+    }
+
+    /* Custom Accessible Checkbox (6px radius) */
+    .check-control {
+      position: relative;
+      width: 18px;
+      height: 18px;
+      flex: 0 0 18px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .check-control input {
+      position: absolute;
+      inset: 0;
+      margin: 0;
+      opacity: 0;
+      cursor: pointer;
+    }
+
+    .check-control input:disabled {
+      cursor: default;
+    }
+
+    .check-box {
+      width: 18px;
+      height: 18px;
+      border-radius: var(--radius-sm);
+      border: 1.5px solid var(--border-strong);
+      background: var(--surface-main);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #FFFFFF;
+      transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+    }
+
+    .check-box svg {
+      opacity: 0;
+      transform: scale(0.75);
+      transition: opacity 140ms var(--ease-out), transform 140ms var(--ease-out);
+    }
+
+    .check-control input:checked + .check-box {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .check-control input:checked + .check-box svg {
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    .check-control input:disabled:checked + .check-box {
+      opacity: 0.65;
+    }
+
+    .check-control input:focus-visible + .check-box {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .check-box.is-popping {
+      animation: checkPop 220ms var(--ease-out);
+    }
+
+    @keyframes checkPop {
+      0% { transform: scale(1); }
+      45% { transform: scale(1.18); }
+      100% { transform: scale(1); }
+    }
+
+    /* ==========================================================================
+       8. CONFIGURATION STEP: SCOPE CARDS, PATH INPUT & OPTIONAL COMPONENTS
+       ========================================================================== */
+    .scope-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    .choice-card {
+      position: relative;
+      padding: 10px 12px;
+      border-radius: var(--radius-card);
+      border: 1px solid var(--border);
+      background: var(--surface-main);
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
+    }
+
+    .choice-card:hover {
+      border-color: var(--border-strong);
+      background: var(--surface-subtle);
+    }
+
+    .choice-card.is-selected {
+      border-color: var(--accent);
+      background: var(--accent-tint);
+    }
+
+    .choice-card input[type="radio"] {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .radio-dot {
+      width: 16px;
+      height: 16px;
+      flex: 0 0 16px;
+      margin-top: 2px;
+      border-radius: 999px;
+      border: 1.5px solid var(--border-strong);
+      background: var(--surface-main);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: border-color 150ms var(--ease-out);
+    }
+
+    .radio-dot::after {
+      content: "";
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--accent);
+      transform: scale(0);
+      transition: transform 150ms var(--ease-out);
+    }
+
+    .choice-card.is-selected .radio-dot {
+      border-color: var(--accent);
+    }
+
+    .choice-card.is-selected .radio-dot::after {
+      transform: scale(1);
+    }
+
+    /* Monochrome radio variant for Restart Manager Process Check */
+    .choice-card.is-mono.is-selected {
+      border-color: var(--text-primary);
+      background: var(--surface-subtle);
+    }
+
+    .choice-card.is-mono.is-selected .radio-dot {
+      border-color: var(--text-primary);
+    }
+
+    .choice-card.is-mono.is-selected .radio-dot::after {
+      background: var(--text-primary);
+    }
+
+    .choice-content {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .choice-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-primary);
+      line-height: 1.3;
+    }
+
+    .choice-desc {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      line-height: 1.4;
+    }
+
+    .uac-icon {
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .path-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .path-row .btn {
+      height: 34px;
+    }
+
+    .path-input {
+      flex: 1;
+      min-width: 0;
+      height: 34px;
+      padding: 0 12px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-primary);
+      transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
+    }
+
+    .path-input:focus {
+      outline: none;
+      border-color: var(--accent);
+      background: var(--surface-main);
+    }
+
+    .components-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .comp-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 7px 12px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--border);
+      background: var(--surface-main);
+      cursor: pointer;
+      transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+    }
+
+    .comp-item:hover {
+      border-color: var(--border-strong);
+      background: var(--surface-subtle);
+    }
+
+    .comp-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .comp-name {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .comp-size {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .disk-summary {
+      margin-top: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-muted);
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+
+    .disk-summary strong {
+      color: var(--text-primary);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* ==========================================================================
+       9. UPDATE & UNINSTALL SPECIFIC LAYOUTS
+       ========================================================================== */
+    .release-list {
+      margin: 14px 0 0;
+      padding: 14px 16px;
+      border-radius: var(--radius-card);
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .release-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: var(--text-primary);
+    }
+
+    .release-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--accent);
+      margin-top: 7px;
+      flex-shrink: 0;
+    }
+
+    .path-card {
+      margin-top: 14px;
+      padding: 12px 15px;
+      border-radius: var(--radius-card);
+      border: 1px solid var(--border);
+      background: var(--surface-main);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .path-card-value {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Process Check Card */
+    .process-card {
+      padding: 12px 14px;
+      border-radius: var(--radius-card);
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .process-left {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      min-width: 0;
+    }
+
+    .process-icon-box {
+      width: 34px;
+      height: 34px;
+      border-radius: var(--radius-control);
+      background: var(--surface-main);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .process-name {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .process-meta {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .process-status-text {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .process-status-text.is-clear {
+      color: var(--accent);
+    }
+
+    .radio-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .detected-action-card {
+      width: 100%;
+      align-items: center;
+      gap: 12px;
+      padding: 13px 15px;
+    }
+
+    .detected-action-card .radio-dot {
+      margin-top: 0;
+    }
+
+    .detected-action-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out), color 150ms var(--ease-out);
+    }
+
+    .choice-card.is-selected .detected-action-icon {
+      background: var(--surface-main);
+      border-color: var(--accent-ring);
+      color: var(--accent);
+    }
+
+    .detected-meta-strip {
+      margin-top: 14px;
+      margin-bottom: 14px;
+    }
+
+    .recheck-bar {
+      margin-top: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+    }
+
+    .recheck-hint {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    /* Uninstall Option Rows & Summary */
+    .uninstall-meta-strip {
+      display: grid;
+      grid-template-columns: 160px 1fr;
+      gap: 12px;
+      padding: 12px 15px;
+      border-radius: var(--radius-card);
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      margin-bottom: 16px;
+    }
+
+    .option-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .option-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: var(--radius-card);
+      border: 1px solid var(--border);
+      background: var(--surface-main);
+      cursor: pointer;
+      transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+    }
+
+    .option-row:hover:not(.is-locked) {
+      border-color: var(--border-strong);
+      background: var(--surface-subtle);
+    }
+
+    .option-row.is-locked {
+      cursor: default;
+      background: var(--surface-subtle);
+    }
+
+    .option-row-left {
+      display: flex;
+      align-items: flex-start;
+      gap: 11px;
+      min-width: 0;
+    }
+
+    .option-row-left .check-control {
+      margin-top: 2px;
+    }
+
+    .option-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .option-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .summary-card {
+      padding: 16px 18px;
+      border-radius: var(--radius-card);
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .summary-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12.5px;
+      color: var(--text-primary);
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .summary-item:last-child {
+      padding-bottom: 0;
+      border-bottom: none;
+    }
+
+    .summary-item-sub {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .hold-instruction {
+      margin-top: 14px;
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+
+    /* ==========================================================================
+       10. EXECUTION PROGRESS, COLLAPSIBLE LOG & COMPLETION VIEW
+       ========================================================================== */
+    .progress-block {
+      margin-top: 16px;
+    }
+
+    .progress-meta {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+
+    .progress-task {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .progress-pct {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--surface-chrome);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--accent);
+      transition: width 140ms linear;
+    }
+
+    .details-toggle {
+      margin-top: 18px;
+      align-self: flex-start;
+      padding: 6px 0;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      transition: color 140ms var(--ease-out);
+    }
+
+    .details-toggle:hover {
+      color: var(--text-primary);
+    }
+
+    .details-toggle svg {
+      transition: transform 160ms var(--ease-out);
+    }
+
+    .details-toggle[aria-expanded="true"] svg {
+      transform: rotate(90deg);
+    }
+
+    .log-panel {
+      margin-top: 8px;
+      height: 156px;
+      overflow-y: auto;
+      padding: 12px 14px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 1.65;
+      color: var(--text-muted);
+      user-select: text;
+    }
+
+    .log-panel[hidden] {
+      display: none;
+    }
+
+    .log-line {
+      display: flex;
+      gap: 10px;
+    }
+
+    .log-ts {
+      color: var(--text-muted);
+      opacity: 0.72;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .log-msg {
+      color: var(--text-primary);
+      word-break: break-word;
+    }
+
+    /* Completion & Cancelled States */
+    .complete-wrap {
+      margin: auto 0;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 14px;
+    }
+
+    .complete-meta-card {
+      width: 100%;
+      padding: 12px 15px;
+      border-radius: var(--radius-card);
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      font-size: 12px;
+      color: var(--text-muted);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .launch-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--border);
+      background: var(--surface-main);
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-primary);
+      transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+    }
+
+    .launch-check:hover {
+      border-color: var(--border-strong);
+      background: var(--surface-subtle);
+    }
+
+    /* ==========================================================================
+       11. CANCEL CONFIRMATION MODAL (Install & Update Modes)
+       ========================================================================== */
+    .modal-backdrop {
+      position: absolute;
+      inset: 0;
+      z-index: 50;
+      background: var(--modal-scrim);
+      backdrop-filter: blur(2px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      animation: fadeIn 150ms var(--ease-out);
+    }
+
+    .modal-backdrop[hidden] {
+      display: none;
+    }
+
+    @keyframes fadeIn {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+
+    .modal-dialog {
+      width: 404px;
+      max-width: 100%;
+      border-radius: var(--radius-window);
+      background: var(--surface-main);
+      border: 1px solid var(--border);
+      box-shadow: var(--modal-shadow);
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      animation: modalScale 170ms var(--ease-out);
+    }
+
+    @keyframes modalScale {
+      from {
+        opacity: 0;
+        transform: scale(0.97) translateY(4px);
+      }
+      to {
+        opacity: 1;
+        transform: scale(1) translateY(0);
+      }
+    }
+
+    .modal-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      color: var(--text-primary);
+    }
+
+    .modal-body {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.55;
+      color: var(--text-muted);
+    }
+
+    .modal-actions {
+      margin-top: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+
+    .modal-dialog.is-wide {
+      width: 432px;
+    }
+
+    .modal-header-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .modal-icon-tile {
+      width: 34px;
+      height: 34px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .backup-callout {
+      padding: 12px 14px;
+      border-radius: var(--radius-card);
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .backup-callout-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      line-height: 1.3;
+    }
+
+    .backup-callout-desc {
+      margin: 0;
+      font-size: 12px;
+      line-height: 1.48;
+      color: var(--text-muted);
+    }
+
+    .backup-path-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 6px 6px 10px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--border);
+      background: var(--surface-main);
+    }
+
+    .backup-path-text {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+
+    .section-header.is-compact {
+      margin-bottom: 12px;
+    }
+
+    .min-w-0 {
+      min-width: 0;
+    }
+
+    .path-value-spaced {
+      margin-top: 2px;
+    }
+
+    .mono-inline {
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .text-strong {
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .text-medium {
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+
+    @media (max-width: 820px) and (max-height: 540px) {
+      body {
+        background: transparent;
+      }
+      .installer-window {
+        box-shadow: none;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="installer-window" id="installerWindow" role="application" aria-label="Aether Studio Setup">
+    <!-- ======================================================================
+         UNIFIED L-CHROME: TITLE BAR (44px, zero divider)
+         Logo 1 of 2 max: 18x18px flat Cobalt Blue App Icon
+         ====================================================================== -->
+    <header class="title-bar">
+      <div class="title-brand">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+          <rect width="18" height="18" rx="4.5" fill="var(--accent)" />
+          <path d="M9 3.6L13.7 13.8H11.55L10.55 11.45H7.45L6.45 13.8H4.3L9 3.6ZM9 6.65L7.95 9.65H10.05L9 6.65Z" fill="#FFFFFF" />
+        </svg>
+        <span class="title-text" id="windowTitle">Aether Studio Setup</span>
+      </div>
+      <div class="window-controls">
+        <button type="button" class="win-btn" id="btnMinimize" aria-label="Minimize window" title="Minimize">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+            <path d="M2 6H10" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+          </svg>
+        </button>
+        <button type="button" class="win-btn" id="btnClose" aria-label="Close window" title="Close">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+            <path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- ======================================================================
+         UNIFIED L-CHROME: LEFT SIDEBAR (224px, zero divider, zero app icon)
+         ====================================================================== -->
+    <aside class="sidebar" aria-label="Setup Progress">
+      <div class="sidebar-top">
+        <div class="version-badge" id="versionBadge">VERSION 2.4.1 &middot; X64</div>
+        <ol class="stepper" id="stepperList"></ol>
+      </div>
+    </aside>
+
+    <!-- ======================================================================
+         MAIN CONTENT PANE (60% Dominant Surface, 14px top-left inner junction)
+         ====================================================================== -->
+    <main class="main-pane">
+      <div class="pane-body" id="paneBody"></div>
+      <footer class="pane-footer" id="paneFooter"></footer>
+    </main>
+
+    <!-- ======================================================================
+         CANCEL CONFIRMATION MODAL (Install & Update Modes)
+         ====================================================================== -->
+    <div class="modal-backdrop" id="cancelModal" hidden role="dialog" aria-modal="true" aria-labelledby="cancelModalTitle">
+      <div class="modal-dialog">
+        <h2 class="modal-title" id="cancelModalTitle">Exit Aether Studio Setup?</h2>
+        <p class="modal-body" id="cancelModalBody">
+          Setup is not complete. If you exit now, Aether Studio will not be installed and any temporary files will be removed.
+        </p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-primary" id="btnKeepSetup">Continue Setup</button>
+          <button
+            type="button"
+            class="btn-hold-destructive"
+            id="btnHoldExit"
+            aria-label="Hold for 3 seconds to exit setup"
+          >
+            <span class="hold-fill" aria-hidden="true"></span>
+            <span class="hold-layer hold-layer-base">
+              <span>Hold to Exit</span>
+            </span>
+            <span class="hold-layer hold-layer-inverse" aria-hidden="true">
+              <span>Hold to Exit</span>
+            </span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ======================================================================
+         USER DATA BACKUP & DELETION CONFIRMATION MODAL (Uninstall Mode)
+         ====================================================================== -->
+    <div class="modal-backdrop" id="userDataModal" hidden role="dialog" aria-modal="true" aria-labelledby="userDataModalTitle">
+      <div class="modal-dialog is-wide">
+        <div class="modal-header-row">
+          <div class="modal-icon-tile">
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <path d="M2.25 4.75C2.25 3.92 2.92 3.25 3.75 3.25H6.85C7.28 3.25 7.69 3.44 7.98 3.77L8.92 4.85H14.25C15.08 4.85 15.75 5.52 15.75 6.35V13.25C15.75 14.08 15.08 14.75 14.25 14.75H3.75C2.92 14.75 2.25 14.08 2.25 13.25V4.75Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+              <path d="M9 7.8V11.8M9 11.8L7.25 10.05M9 11.8L10.75 10.05" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </div>
+          <h2 class="modal-title" id="userDataModalTitle">Delete User Data &amp; Cache?</h2>
+        </div>
+        <p class="modal-body">
+          This will permanently erase your preferences, saved presets, shader cache, and local workspace history (<strong class="tabular text-strong">142 MB</strong>) during uninstallation.
+        </p>
+        <div class="backup-callout">
+          <div class="backup-callout-title">Back up your settings first</div>
+          <p class="backup-callout-desc">
+            If you plan to reinstall Aether later or keep saved configuration, copy your files from the folder below before continuing.
+          </p>
+          <div class="backup-path-row">
+            <span class="backup-path-text" id="userDataPathText">%AppData%\app.aether.stream</span>
+            <button type="button" class="btn btn-secondary btn-compact" id="btnOpenUserDataFolder">Open Folder</button>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" id="btnConfirmDeleteUserData">Delete Data</button>
+          <button type="button" class="btn btn-primary" id="btnKeepUserData">Keep User Data</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      /* ======================================================================
+         1. WEBVIEW2 / WRY HOST BRIDGE
+         ====================================================================== */
+      function isNativeHost() {
+        return Boolean(
+          (window.ipc && typeof window.ipc.postMessage === 'function') ||
+          (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
+        );
+      }
+
+      function postHostMessage(type, payload) {
+        var message = { type: type, payload: payload || {} };
+        if (window.ipc && typeof window.ipc.postMessage === 'function') {
+          window.ipc.postMessage(JSON.stringify(message));
+          return true;
+        }
+        if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
+          window.chrome.webview.postMessage(message);
+          return true;
+        }
+        return false;
+      }
+
+      /* ======================================================================
+         2. LIFECYCLE DEFINITIONS & STATE STORE
+         ====================================================================== */
+      var MODES = {
+        install: {
+          title: 'Aether Setup',
+          versionBadge: 'VERSION 0.1.0 \u00B7 X64',
+          steps: [
+            { id: 'overview', label: 'Overview', sub: 'Package & signature' },
+            { id: 'license', label: 'License', sub: 'Terms of use' },
+            { id: 'config', label: 'Configuration', sub: 'Scope & components' },
+            { id: 'install', label: 'Install', sub: 'Deploy files' }
+          ]
+        },
+        detected: {
+          title: 'Aether Setup',
+          versionBadge: 'VERSION 0.1.0 \u00B7 X64',
+          steps: [
+            { id: 'detected', label: 'Existing Setup', sub: 'Choose action' }
+          ]
+        },
+        update: {
+          title: 'Aether Update',
+          versionBadge: 'VERSION 0.1.0 \u00B7 X64',
+          steps: [
+            { id: 'overview', label: 'Update Overview', sub: 'Upgrade in place' },
+            { id: 'process', label: 'Process Check', sub: 'Active instances' },
+            { id: 'updating', label: 'Updating', sub: 'Replace files' }
+          ]
+        },
+        uninstall: {
+          title: 'Uninstall Aether',
+          versionBadge: 'VERSION 0.1.0 \u00B7 X64',
+          steps: [
+            { id: 'options', label: 'Uninstall Options', sub: 'Select cleanup scope' },
+            { id: 'confirm', label: 'Confirm Uninstall', sub: 'Hold to confirm' },
+            { id: 'removing', label: 'Removing', sub: 'Clean system files' }
+          ]
+        }
+      };
+
+      var INSTALL_COMPONENTS = [
+        { id: 'vmulti', name: 'VMulti Virtual HID Driver', sizeMb: 2, defaultChecked: false, requiresElevation: true },
+        { id: 'cli', name: 'CLI tools in PATH', sizeMb: 16, defaultChecked: false },
+        { id: 'assoc', name: 'Protocol handler (aether://)', sizeMb: 1, defaultChecked: true },
+        { id: 'shortcut', name: 'Desktop shortcut', sizeMb: 1, defaultChecked: true }
+      ];
+
+      var BASE_INSTALL_MB = 25;
+
+      var SAMPLE_BROWSE_PATHS = {
+        user: [
+          '%LocalAppData%\\Programs\\Aether'
+        ],
+        machine: [
+          'C:\\Program Files\\Aether'
+        ]
+      };
+
+      var state = {
+        mode: 'install',
+        productName: 'Aether',
+        publisher: 'Aether Project',
+        architecture: 'Windows x64 (64-bit)',
+        buildDate: '2026',
+        payloadSha256: '',
+        userDataSizeMb: 0,
+        userDataPath: '%AppData%\\app.aether.stream',
+        releaseNotes: [
+          'Unified PC-to-PC and Android-to-PC low-latency streaming.',
+          'Hardened host security with LAN PIN and approval modal.',
+          'System tray, background hosting, and multi-monitor privacy blanking.'
+        ],
+        executionError: null,
+        stepIndex: 0,
+        isExecuting: false,
+        isComplete: false,
+        isCancelled: false,
+        detectedAction: 'update',
+        enteredFromDetected: false,
+
+        // Install Mode state
+        licenseAccepted: false,
+        licenseTooltipVisible: false,
+        scope: 'user',
+        installPath: SAMPLE_BROWSE_PATHS.user[0],
+        browseCycleIndex: 0,
+        components: {
+          vmulti: false,
+          cli: false,
+          assoc: true,
+          shortcut: true
+        },
+        launchAfterInstall: true,
+
+        // Update Mode state
+        fromVersion: '0.1.0',
+        toVersion: '0.1.0',
+        preservedPath: 'C:\\Program Files\\Aether',
+        processRunning: false,
+        runningProcesses: [],
+        serviceRunning: false,
+        processStrategy: 'auto', // 'auto' | 'manual'
+        isRechecking: false,
+        relaunchAfterUpdate: true,
+
+        // Uninstall Mode state
+        uninstallBinaries: true,
+        deleteUserData: false,
+        removeAssocPath: true,
+
+        // Execution & Log state
+        progress: 0,
+        currentTask: '',
+        logs: [],
+        logExpanded: false,
+        executionTimer: null,
+        cancelModalOpen: false,
+        userDataModalOpen: false,
+        lastFocusedBeforeModal: null
+      };
+
+      /* ======================================================================
+         3. DOM REFERENCES
+         ====================================================================== */
+      var elWindowTitle = document.getElementById('windowTitle');
+      var elVersionBadge = document.getElementById('versionBadge');
+      var elStepperList = document.getElementById('stepperList');
+      var elPaneBody = document.getElementById('paneBody');
+      var elPaneFooter = document.getElementById('paneFooter');
+      var elCancelModal = document.getElementById('cancelModal');
+      var elCancelModalTitle = document.getElementById('cancelModalTitle');
+      var elCancelModalBody = document.getElementById('cancelModalBody');
+      var elUserDataModal = document.getElementById('userDataModal');
+      var btnMinimize = document.getElementById('btnMinimize');
+      var btnClose = document.getElementById('btnClose');
+      var btnKeepSetup = document.getElementById('btnKeepSetup');
+      var btnHoldExit = document.getElementById('btnHoldExit');
+      var btnKeepUserData = document.getElementById('btnKeepUserData');
+      var btnConfirmDeleteUserData = document.getElementById('btnConfirmDeleteUserData');
+      var btnOpenUserDataFolder = document.getElementById('btnOpenUserDataFolder');
+
+      var activeHoldCleanups = [];
+
+      /* ======================================================================
+         4. INLINE SVG TEMPLATES (Explicit width & height on EVERY SVG)
+         ====================================================================== */
+      function svgHeroAppIcon() {
+        return (
+          '<svg width="52" height="52" viewBox="0 0 52 52" fill="none" aria-hidden="true">' +
+            '<rect width="52" height="52" rx="12" fill="var(--accent)" />' +
+            '<path d="M26 11L39.2 39.6H33.1L30.35 33.1H21.65L18.9 39.6H12.8L26 11ZM26 19.6L23.15 27.9H28.85L26 19.6Z" fill="#FFFFFF" />' +
+          '</svg>'
+        );
+      }
+
+      function svgMonochromeRemovedIcon() {
+        return (
+          '<svg width="52" height="52" viewBox="0 0 52 52" fill="none" aria-hidden="true">' +
+            '<rect x="1" y="1" width="50" height="50" rx="12" fill="var(--surface-chrome)" stroke="var(--border)" stroke-width="1.5" />' +
+            '<path d="M18.5 26.5L23.5 31.5L34 21" stroke="var(--text-primary)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />' +
+          '</svg>'
+        );
+      }
+
+      function svgVerifiedBadgeIcon() {
+        return (
+          '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">' +
+            '<path d="M7 1.25L11.75 3.1V6.85C11.75 9.75 9.75 11.95 7 12.75C4.25 11.95 2.25 9.75 2.25 6.85V3.1L7 1.25Z" fill="var(--accent)" />' +
+            '<path d="M4.95 7.1L6.35 8.5L9.15 5.55" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />' +
+          '</svg>'
+        );
+      }
+
+      function svgUacShield() {
+        return (
+          '<svg class="uac-icon" width="15" height="15" viewBox="0 0 15 15" fill="none" aria-hidden="true">' +
+            '<path d="M7.5 1.5L12.5 3.4V7.2C12.5 10.2 10.4 12.5 7.5 13.4C4.6 12.5 2.5 10.2 2.5 7.2V3.4L7.5 1.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />' +
+            '<path d="M7.5 2V12.8M3 7.2H12" stroke="currentColor" stroke-width="1.1" opacity="0.6" />' +
+          '</svg>'
+        );
+      }
+
+      function svgCheckboxMark() {
+        return (
+          '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">' +
+            '<path d="M2.5 6.2L4.9 8.6L9.5 3.6" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />' +
+          '</svg>'
+        );
+      }
+
+      function svgLockIcon() {
+        return (
+          '<svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true">' +
+            '<rect x="2.5" y="5.75" width="8" height="5.5" rx="1.5" stroke="currentColor" stroke-width="1.2" />' +
+            '<path d="M4.4 5.75V4.25C4.4 3.09 5.34 2.15 6.5 2.15C7.66 2.15 8.6 3.09 8.6 4.25V5.75" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />' +
+          '</svg>'
+        );
+      }
+
+      function svgProcessIcon() {
+        return (
+          '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">' +
+            '<rect x="2.25" y="3" width="13.5" height="12" rx="2.5" stroke="currentColor" stroke-width="1.35" />' +
+            '<path d="M2.5 6.5H15.5" stroke="currentColor" stroke-width="1.2" />' +
+            '<circle cx="4.8" cy="4.75" r="0.65" fill="currentColor" />' +
+            '<circle cx="6.9" cy="4.75" r="0.65" fill="currentColor" />' +
+          '</svg>'
+        );
+      }
+
+      function svgChevronRight() {
+        return (
+          '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">' +
+            '<path d="M5.25 3.5L8.75 7L5.25 10.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />' +
+          '</svg>'
+        );
+      }
+
+      function svgUpdateArrowIcon() {
+        return (
+          '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+            '<path d="M8 12.5V3.5M8 3.5L4.5 7M8 3.5L11.5 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />' +
+          '</svg>'
+        );
+      }
+
+      function svgTrashIcon() {
+        return (
+          '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+            '<path d="M3 4.5H13M6 4.5V3.25C6 2.84 6.34 2.5 6.75 2.5H9.25C9.66 2.5 10 2.84 10 3.25V4.5M5 4.5L5.45 12.25C5.5 12.95 6.08 13.5 6.78 13.5H9.22C9.92 13.5 10.5 12.95 10.55 12.25L11 4.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />' +
+          '</svg>'
+        );
+      }
+
+      /* Geometrically centered 24x24px Stepper SVGs (cx="12" cy="12") */
+      function svgStepperIndicator(status) {
+        if (status === 'completed') {
+          return (
+            '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+              '<circle cx="12" cy="12" r="9.5" fill="var(--accent)" />' +
+              '<path d="M8.25 12.25L10.75 14.75L15.75 9.5" stroke="#FFFFFF" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" />' +
+            '</svg>'
+          );
+        }
+        if (status === 'active') {
+          return (
+            '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+              '<circle cx="12" cy="12" r="9" fill="var(--accent-tint)" stroke="var(--accent)" stroke-width="1.75" />' +
+              '<circle cx="12" cy="12" r="3.5" fill="var(--accent)" />' +
+            '</svg>'
+          );
+        }
+        return (
+          '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+            '<circle cx="12" cy="12" r="8.75" fill="none" stroke="var(--border-strong)" stroke-width="1.5" />' +
+          '</svg>'
+        );
+      }
+
+      /* ======================================================================
+         5. UTILITIES & DISK CALCULATIONS
+         ====================================================================== */
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function calculateRequiredSpaceMb() {
+        var total = BASE_INSTALL_MB;
+        for (var i = 0; i < INSTALL_COMPONENTS.length; i++) {
+          var c = INSTALL_COMPONENTS[i];
+          if (state.components[c.id]) {
+            total += c.sizeMb;
+          }
+        }
+        return total;
+      }
+
+      function calculateUninstallSpaceMb() {
+        var total = BASE_INSTALL_MB;
+        if (state.deleteUserData) total += 142;
+        if (state.removeAssocPath) total += 4;
+        return total;
+      }
+
+      function formatTimestamp() {
+        var d = new Date();
+        var hh = String(d.getHours()).padStart(2, '0');
+        var mm = String(d.getMinutes()).padStart(2, '0');
+        var ss = String(d.getSeconds()).padStart(2, '0');
+        return hh + ':' + mm + ':' + ss;
+      }
+
+      function clearExecutionTimer() {
+        if (state.executionTimer) {
+          cancelAnimationFrame(state.executionTimer);
+          state.executionTimer = null;
+        }
+      }
+
+      function cleanupHoldBindings() {
+        while (activeHoldCleanups.length > 0) {
+          var fn = activeHoldCleanups.pop();
+          fn();
+        }
+      }
+
+      /* ======================================================================
+         6. REUSABLE 3-SECOND HOLD-TO-CONFIRM ENGINE (Pointer + Enter/Space)
+         ====================================================================== */
+      function bindHoldToConfirm(buttonEl, durationMs, onConfirmed) {
+        if (!buttonEl) return function () {};
+
+        var rafId = null;
+        var startTime = 0;
+        var holding = false;
+        var activePointerId = null;
+        var activeKey = null;
+        var timerNodes = buttonEl.querySelectorAll('[data-hold-timer]');
+
+        function setVisual(progressRatio) {
+          var clamped = Math.max(0, Math.min(1, progressRatio));
+          var pct = (clamped * 100).toFixed(2) + '%';
+          var remaining = Math.max(0, (durationMs * (1 - clamped)) / 1000).toFixed(1) + 's';
+          buttonEl.style.setProperty('--hold-pct', pct);
+          for (var i = 0; i < timerNodes.length; i++) {
+            timerNodes[i].textContent = remaining;
+          }
+        }
+
+        function cancelHold() {
+          if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+          }
+          holding = false;
+          activePointerId = null;
+          activeKey = null;
+          setVisual(0);
+        }
+
+        function tick(now) {
+          if (!holding) return;
+          var elapsed = now - startTime;
+          var ratio = elapsed / durationMs;
+          if (ratio >= 1) {
+            setVisual(1);
+            holding = false;
+            rafId = null;
+            activePointerId = null;
+            activeKey = null;
+            onConfirmed();
+            return;
+          }
+          setVisual(ratio);
+          rafId = requestAnimationFrame(tick);
+        }
+
+        function beginHold() {
+          if (holding) return;
+          holding = true;
+          startTime = performance.now();
+          rafId = requestAnimationFrame(tick);
+        }
+
+        function onPointerDown(e) {
+          if (e.button !== 0 && e.pointerType === 'mouse') return;
+          activePointerId = e.pointerId;
+          if (typeof buttonEl.setPointerCapture === 'function') {
+            try { buttonEl.setPointerCapture(e.pointerId); } catch (_) {}
+          }
+          beginHold();
+        }
+
+        function onPointerEnd(e) {
+          if (activePointerId !== null && e.pointerId === activePointerId) {
+            cancelHold();
+          }
+        }
+
+        function onKeyDown(e) {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            if (e.repeat) return;
+            activeKey = e.key;
+            beginHold();
+          }
+        }
+
+        function onKeyUp(e) {
+          if (activeKey && e.key === activeKey) {
+            e.preventDefault();
+            cancelHold();
+          }
+        }
+
+        function onBlur() {
+          if (holding) cancelHold();
+        }
+
+        buttonEl.addEventListener('pointerdown', onPointerDown);
+        buttonEl.addEventListener('pointerup', onPointerEnd);
+        buttonEl.addEventListener('pointercancel', onPointerEnd);
+        buttonEl.addEventListener('pointerleave', onPointerEnd);
+        buttonEl.addEventListener('keydown', onKeyDown);
+        buttonEl.addEventListener('keyup', onKeyUp);
+        buttonEl.addEventListener('blur', onBlur);
+
+        setVisual(0);
+
+        return function cleanup() {
+          cancelHold();
+          buttonEl.removeEventListener('pointerdown', onPointerDown);
+          buttonEl.removeEventListener('pointerup', onPointerEnd);
+          buttonEl.removeEventListener('pointercancel', onPointerEnd);
+          buttonEl.removeEventListener('pointerleave', onPointerEnd);
+          buttonEl.removeEventListener('keydown', onKeyDown);
+          buttonEl.removeEventListener('keyup', onKeyUp);
+          buttonEl.removeEventListener('blur', onBlur);
+        };
+      }
+
+      /* ======================================================================
+         7. EXECUTION SIMULATION ENGINE (~4s Progress + Collapsible Log)
+         ====================================================================== */
+      function getExecutionTimeline(mode) {
+        if (mode === 'install') {
+          var steps = [
+            { at: 0.04, task: 'Verifying package integrity and Authenticode signature...', log: 'Verified SHA-256 signature for Veltrix Labs Inc.' },
+            { at: 0.16, task: 'Preparing destination directory...', log: 'Target directory: ' + state.installPath },
+            { at: 0.34, task: 'Extracting Aether Studio core runtime...', log: 'Extracted 142 binaries (348 MB) to core runtime folder.' },
+            { at: 0.56, task: 'Deploying GPU rendering pipeline and shaders...', log: 'Compiled Direct3D 12 shader cache for Windows x64.' },
+            {
+              at: 0.74,
+              task: 'Configuring optional components...',
+              log: 'Components enabled: ' + (
+                INSTALL_COMPONENTS.filter(function (c) { return state.components[c.id]; })
+                  .map(function (c) { return c.name; })
+                  .join(', ') || 'Core application only'
+              )
+            },
+            { at: 0.90, task: 'Registering uninstaller and Start Menu entry...', log: 'Wrote Windows Uninstall registry keys (' + (state.scope === 'machine' ? 'HKLM' : 'HKCU') + ').' },
+            { at: 1.00, task: 'Installation complete.', log: 'Aether Studio 2.4.1 installation completed successfully.' }
+          ];
+          return steps;
+        }
+        if (mode === 'update') {
+          return [
+            { at: 0.05, task: 'Confirming running process state...', log: state.processStrategy === 'auto' ? 'Closed AetherStudio.exe gracefully via Restart Manager.' : 'Verified no locked executables in target directory.' },
+            { at: 0.22, task: 'Validating binary delta manifest (v2.3.0 \u2192 v2.4.1)...', log: 'Delta manifest checksum verified (19 patch blocks).' },
+            { at: 0.45, task: 'Replacing updated application binaries...', log: 'Patched AetherStudio.exe and AetherCore.dll in ' + state.preservedPath },
+            { at: 0.70, task: 'Refreshing GPU compositor shaders...', log: 'Updated 12 shader modules while preserving user workspace presets.' },
+            { at: 0.90, task: 'Updating version metadata and registry entry...', log: 'Updated DisplayVersion registry value to 2.4.1.' },
+            { at: 1.00, task: 'Update complete.', log: 'Aether Studio updated from v2.3.0 to v2.4.1.' }
+          ];
+        }
+        return [
+          { at: 0.06, task: 'Checking active Aether Studio services...', log: 'Stopped background indexing helper service.' },
+          { at: 0.28, task: 'Removing application binaries...', log: 'Deleted core binaries from ' + state.preservedPath },
+          {
+            at: 0.54,
+            task: state.deleteUserData ? 'Deleting user data and cache...' : 'Preserving user data directory...',
+            log: state.deleteUserData ? 'Removed %AppData%\\AetherStudio (142 MB reclaimed).' : 'Skipped %AppData%\\AetherStudio per user selection.'
+          },
+          {
+            at: 0.78,
+            task: state.removeAssocPath ? 'Removing file associations and PATH entries...' : 'Updating Windows program registry...',
+            log: state.removeAssocPath ? 'Unregistered .aeth handler and cleaned user PATH variable.' : 'Preserved file associations and PATH entries.'
+          },
+          { at: 0.92, task: 'Removing Start Menu shortcuts and uninstall entry...', log: 'Cleaned Windows Programs & Features registry metadata.' },
+          { at: 1.00, task: 'Removal complete.', log: 'Aether Studio has been removed from this system.' }
+        ];
+      }
+
+      function startExecution() {
+        clearExecutionTimer();
+        state.isExecuting = true;
+        state.isComplete = false;
+        state.executionError = null;
+        state.progress = 0;
+        state.logs = [];
+        state.logExpanded = false;
+
+        if (isNativeHost()) {
+          state.currentTask = state.mode === 'install'
+            ? 'Starting installation...'
+            : (state.mode === 'update' ? 'Starting update...' : 'Starting removal...');
+          render();
+          if (state.mode === 'install') {
+            postHostMessage('install:start', {
+              scope: state.scope,
+              path: state.installPath,
+              components: state.components
+            });
+          } else if (state.mode === 'update') {
+            postHostMessage('update:start', {
+              process_strategy: state.processStrategy
+            });
+          } else {
+            postHostMessage('uninstall:start', {
+              delete_user_data: state.deleteUserData,
+              remove_assoc_path: state.removeAssocPath
+            });
+          }
+          return;
+        }
+
+        var timeline = getExecutionTimeline(state.mode);
+        var nextLogIdx = 0;
+        var durationMs = 4000;
+        var startTs = performance.now();
+
+        state.currentTask = timeline[0].task;
+        render();
+
+        function stepFrame(now) {
+          if (!state.isExecuting) return;
+          var elapsed = now - startTs;
+          var rawRatio = Math.min(1, elapsed / durationMs);
+          // Smooth desktop-realistic easing progression
+          var eased = rawRatio < 1 ? 1 - Math.pow(1 - rawRatio, 1.45) : 1;
+          state.progress = Math.round(eased * 100);
+
+          while (nextLogIdx < timeline.length && eased >= timeline[nextLogIdx].at) {
+            var item = timeline[nextLogIdx];
+            state.currentTask = item.task;
+            state.logs.push({ ts: formatTimestamp(), msg: item.log });
+            nextLogIdx++;
+            appendLogLineDom(item.log);
+          }
+
+          updateProgressDom();
+
+          if (rawRatio >= 1) {
+            state.isExecuting = false;
+            state.isComplete = true;
+            state.executionTimer = null;
+            render();
+            return;
+          }
+
+          state.executionTimer = requestAnimationFrame(stepFrame);
+        }
+
+        state.executionTimer = requestAnimationFrame(stepFrame);
+      }
+
+      function updateProgressDom() {
+        var bar = document.getElementById('progressBar');
+        var track = document.getElementById('progressTrack');
+        var pct = document.getElementById('progressPct');
+        var task = document.getElementById('progressTask');
+        if (bar) bar.style.width = state.progress + '%';
+        if (track) track.setAttribute('aria-valuenow', String(state.progress));
+        if (pct) pct.textContent = state.progress + '%';
+        if (task) task.textContent = state.currentTask;
+      }
+
+      function appendLogLineDom(message) {
+        var panel = document.getElementById('logPanel');
+        if (!panel) return;
+        var last = state.logs[state.logs.length - 1];
+        var row = document.createElement('div');
+        row.className = 'log-line';
+        row.innerHTML =
+          '<span class="log-ts">[' + escapeHtml(last.ts) + ']</span>' +
+          '<span class="log-msg">' + escapeHtml(message) + '</span>';
+        panel.appendChild(row);
+        panel.scrollTop = panel.scrollHeight;
+      }
+
+      /* ======================================================================
+         8. CANCEL MODAL MANAGEMENT
+         ====================================================================== */
+      function openCancelModal() {
+        if (state.cancelModalOpen) return;
+        state.lastFocusedBeforeModal = document.activeElement;
+        state.cancelModalOpen = true;
+
+        if (state.mode === 'update') {
+          elCancelModalTitle.textContent = 'Cancel Aether Studio Update?';
+          elCancelModalBody.textContent =
+            'The update to v2.4.1 is not complete. Exiting now will keep your existing v2.3.0 installation unchanged.';
+        } else if (state.mode === 'detected') {
+          elCancelModalTitle.textContent = 'Exit Aether Studio Setup?';
+          elCancelModalBody.textContent =
+            'No changes have been made. Your existing Aether Studio v2.3.0 installation will remain unchanged.';
+        } else {
+          elCancelModalTitle.textContent = 'Exit Aether Studio Setup?';
+          elCancelModalBody.textContent =
+            'Setup is not complete. If you exit now, Aether Studio will not be installed and any temporary files will be removed.';
+        }
+
+        elCancelModal.hidden = false;
+        btnKeepSetup.focus();
+      }
+
+      function closeCancelModal() {
+        if (!state.cancelModalOpen) return;
+        state.cancelModalOpen = false;
+        elCancelModal.hidden = true;
+        if (state.lastFocusedBeforeModal && typeof state.lastFocusedBeforeModal.focus === 'function') {
+          state.lastFocusedBeforeModal.focus();
+        }
+      }
+
+      function openUserDataModal() {
+        if (state.userDataModalOpen) return;
+        state.lastFocusedBeforeModal = document.activeElement;
+        state.userDataModalOpen = true;
+        btnOpenUserDataFolder.textContent = 'Open Folder';
+        btnOpenUserDataFolder.disabled = false;
+        elUserDataModal.hidden = false;
+        var udPath = document.getElementById('userDataPathText');
+        if (udPath) udPath.textContent = state.userDataPath;
+        btnKeepUserData.focus();
+      }
+
+      function closeUserDataModal() {
+        if (!state.userDataModalOpen) return;
+        state.userDataModalOpen = false;
+        elUserDataModal.hidden = true;
+        if (state.lastFocusedBeforeModal && typeof state.lastFocusedBeforeModal.focus === 'function') {
+          state.lastFocusedBeforeModal.focus();
+        }
+      }
+
+      function handleCancelRequest() {
+        if (state.isComplete || state.isCancelled) {
+          postHostMessage('window:close', { mode: state.mode, completed: state.isComplete });
+          return;
+        }
+        if (state.mode === 'install' || state.mode === 'update' || state.mode === 'detected') {
+          openCancelModal();
+          return;
+        }
+        // Uninstall mode closes directly when not mid-removal; during removal ignore accidental close
+        if (!state.isExecuting) {
+          var sent = postHostMessage('window:close', { mode: state.mode, reason: 'user_cancelled' });
+          if (!sent) {
+            state.isCancelled = true;
+            render();
+          }
+        }
+      }
+
+      /* ======================================================================
+         9. RENDERING: STEPPER, VIEWS & FOOTER
+         ====================================================================== */
+      function renderStepper() {
+        var config = MODES[state.mode];
+        elWindowTitle.textContent = config.title;
+        elVersionBadge.textContent = config.versionBadge;
+
+        var html = '';
+        for (var i = 0; i < config.steps.length; i++) {
+          var step = config.steps[i];
+          var status = 'pending';
+          if (state.isComplete || i < state.stepIndex) {
+            status = 'completed';
+          } else if (i === state.stepIndex && !state.isCancelled) {
+            status = 'active';
+          }
+
+          var cls = 'step-item' + (status === 'active' ? ' is-active' : '') + (status === 'completed' ? ' is-completed' : '');
+          html +=
+            '<li class="' + cls + '" ' + (status === 'active' ? 'aria-current="step"' : '') + '>' +
+              '<span class="step-indicator">' + svgStepperIndicator(status) + '</span>' +
+              '<span class="step-meta">' +
+                '<span class="step-label">' + escapeHtml(step.label) + '</span>' +
+                '<span class="step-sub">' + escapeHtml(step.sub) + '</span>' +
+              '</span>' +
+            '</li>';
+        }
+        elStepperList.innerHTML = html;
+      }
+
+      function renderCancelledState() {
+        elPaneBody.innerHTML =
+          '<div class="step-view">' +
+            '<div class="complete-wrap">' +
+              svgMonochromeRemovedIcon() +
+              '<div>' +
+                '<h1 class="step-heading">Setup Cancelled</h1>' +
+                '<p class="step-desc">No changes were applied to your system. You may close this window or restart the wizard.</p>' +
+              '</div>' +
+            '</div>' +
+          '</div>';
+
+        elPaneFooter.innerHTML =
+          '<div class="footer-left"></div>' +
+          '<div class="footer-right">' +
+            '<button type="button" class="btn btn-secondary" id="btnRestartSetup">Restart Setup</button>' +
+            '<button type="button" class="btn btn-primary" id="btnCloseAfterCancel">Close</button>' +
+          '</div>';
+
+        document.getElementById('btnRestartSetup').addEventListener('click', function () {
+          setMode(state.mode);
+        });
+        document.getElementById('btnCloseAfterCancel').addEventListener('click', function () {
+          postHostMessage('window:close', { mode: state.mode, reason: 'user_cancelled' });
+        });
+      }
+
+      /* -------------------- INSTALL MODE VIEWS (4 Steps) -------------------- */
+      function renderInstallOverview() {
+        var totalSpace = calculateRequiredSpaceMb();
+        elPaneBody.innerHTML =
+          '<div class="step-view">' +
+            '<div class="hero-header">' +
+              svgHeroAppIcon() +
+              '<div class="hero-title-group">' +
+                '<h1 class="step-heading">' + escapeHtml(state.productName) + '</h1>' +
+                '<span class="accent-badge">' + svgVerifiedBadgeIcon() + '<span>Verified Package &middot; ' + escapeHtml(state.publisher) + '</span></span>' +
+              '</div>' +
+            '</div>' +
+            '<p class="step-desc">' +
+              'Welcome to ' + escapeHtml(state.productName) + ' Setup. This wizard will install ' + escapeHtml(state.productName) + ' ' + escapeHtml(state.toVersion) + ' and its native runtime components on your Windows workstation.' +
+            '</p>' +
+            '<div class="info-grid">' +
+              '<div class="info-card">' +
+                '<span class="info-label">Version</span>' +
+                '<span class="info-value">' + escapeHtml(state.toVersion) + ' (' + escapeHtml(state.buildDate) + ')</span>' +
+              '</div>' +
+              '<div class="info-card">' +
+                '<span class="info-label">Architecture</span>' +
+                '<span class="info-value">' + escapeHtml(state.architecture) + '</span>' +
+              '</div>' +
+              '<div class="info-card">' +
+                '<span class="info-label">Required Space</span>' +
+                '<span class="info-value">' + totalSpace + ' MB</span>' +
+              '</div>' +
+              '<div class="info-card">' +
+                '<span class="info-label">Payload Integrity (SHA-256)</span>' +
+                '<span class="info-value mono-inline">' + escapeHtml(state.payloadSha256 ? state.payloadSha256.slice(0, 16) + '\u2026' : 'Stub Mode') + '</span>' +
+              '</div>' +
+            '</div>' +
+          '</div>';
+
+        elPaneFooter.innerHTML =
+          '<div class="footer-left">' +
+            '<button type="button" class="btn btn-ghost" id="btnFooterCancel">Cancel</button>' +
+          '</div>' +
+          '<div class="footer-right">' +
+            '<button type="button" class="btn btn-primary" id="btnNext">Next</button>' +
+          '</div>';
+
+        document.getElementById('btnFooterCancel').addEventListener('click', handleCancelRequest);
+        document.getElementById('btnNext').addEventListener('click', function () {
+          state.stepIndex = 1;
+          render();
+        });
+      }
+
+      function renderInstallLicense() {
+        elPaneBody.innerHTML =
+          '<div class="step-view">' +
+            '<div class="section-header">' +
+              '<h1 class="step-heading">License Agreement</h1>' +
+              '<p class="step-desc">Please read and accept the following End-User License Agreement to continue.</p>' +
+            '</div>' +
+            '<div class="eula-box" tabindex="0" aria-label="License Agreement text">' +
+              '<h2>AETHER SOFTWARE LICENSE (MIT / APACHE-2.0)</h2>' +
+              '<p>This software is dual-licensed under your choice of the MIT License or the Apache License, Version 2.0.</p>' +
+              '<h3>MIT License Summary</h3>' +
+              '<p>Permission is hereby granted, free of charge, to any person obtaining a copy of Aether and associated documentation files, to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software.</p>' +
+              '<h3>Apache License 2.0 Summary</h3>' +
+              '<p>Subject to the terms and conditions of the Apache License, Version 2.0, you are granted a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare Derivative Works of, and distribute the Software.</p>' +
+              '<h3>Optional VMulti Virtual HID Driver</h3>' +
+              '<p>If selected, the installer runs the bundled VMulti helper script to enable mouse and multi-touch injection through Windows UAC and Lock Screen prompts.</p>' +
+              '<h3>No Warranty</h3>' +
+              '<p>THE SOFTWARE IS PROVIDED &ldquo;AS IS&rdquo;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.</p>' +
+            '</div>' +
+            '<div class="license-accept-wrap">' +
+              '<div class="license-tooltip' + (state.licenseTooltipVisible ? ' is-visible' : '') + '" id="licenseTooltip" role="alert">' +
+                'Please accept the License Agreement to continue.' +
+              '</div>' +
+              '<label class="license-box" id="licenseBox">' +
+                '<span class="check-control">' +
+                  '<input type="checkbox" id="chkLicense" ' + (state.licenseAccepted ? 'checked' : '') + ' />' +
+                  '<span class="check-box" id="licenseCheckVisual">' + svgCheckboxMark() + '</span>' +
+                '</span>' +
+                '<span>I accept the terms in the License Agreement</span>' +
+              '</label>' +
+            '</div>' +
+          '</div>';
+
+        elPaneFooter.innerHTML =
+          '<div class="footer-left">' +
+            '<button type="button" class="btn btn-ghost" id="btnFooterCancel">Cancel</button>' +
+          '</div>' +
+          '<div class="footer-right">' +
+            '<button type="button" class="btn btn-secondary" id="btnBack">Back</button>' +
+            '<button type="button" class="btn btn-primary' + (state.licenseAccepted ? '' : ' is-soft-disabled') + '" id="btnNext" aria-disabled="' + (state.licenseAccepted ? 'false' : 'true') + '">Next</button>' +
+          '</div>';
+
+        var chkLicense = document.getElementById('chkLicense');
+        var licenseBox = document.getElementById('licenseBox');
+        var licenseCheckVisual = document.getElementById('licenseCheckVisual');
+        var licenseTooltip = document.getElementById('licenseTooltip');
+        var btnNext = document.getElementById('btnNext');
+
+        chkLicense.addEventListener('change', function () {
+          state.licenseAccepted = chkLicense.checked;
+          if (state.licenseAccepted) {
+            state.licenseTooltipVisible = false;
+            licenseTooltip.classList.remove('is-visible');
+            licenseBox.classList.remove('is-shaking');
+            licenseCheckVisual.classList.remove('is-popping');
+            void licenseCheckVisual.offsetWidth;
+            licenseCheckVisual.classList.add('is-popping');
+          }
+          btnNext.classList.toggle('is-soft-disabled', !state.licenseAccepted);
+          btnNext.setAttribute('aria-disabled', state.licenseAccepted ? 'false' : 'true');
+        });
+
+        document.getElementById('btnFooterCancel').addEventListener('click', handleCancelRequest);
+        document.getElementById('btnBack').addEventListener('click', function () {
+          state.licenseTooltipVisible = false;
+          state.stepIndex = 0;
+          render();
+        });
+
+        btnNext.addEventListener('click', function () {
+          if (!state.licenseAccepted) {
+            state.licenseTooltipVisible = true;
+            licenseTooltip.classList.add('is-visible');
+            licenseBox.classList.remove('is-shaking');
+            void licenseBox.offsetWidth;
+            licenseBox.classList.add('is-shaking');
+            chkLicense.focus();
+            return;
+          }
+          state.stepIndex = 2;
+          render();
+        });
+      }
+
+      function renderInstallConfig() {
+        var componentsHtml = '';
+        for (var i = 0; i < INSTALL_COMPONENTS.length; i++) {
+          var comp = INSTALL_COMPONENTS[i];
+          var isChecked = !!state.components[comp.id];
+          componentsHtml +=
+            '<label class="comp-item">' +
+              '<span class="comp-left">' +
+                '<span class="check-control">' +
+                  '<input type="checkbox" data-comp-id="' + comp.id + '" ' + (isChecked ? 'checked' : '') + ' />' +
+                  '<span class="check-box">' + svgCheckboxMark() + '</span>' +
+                '</span>' +
+                '<span class="comp-name">' + escapeHtml(comp.name) + '</span>' +
+              '</span>' +
+              '<span class="comp-size">+' + comp.sizeMb + ' MB</span>' +
+            '</label>';
+        }
+
+        elPaneBody.innerHTML =
+          '<div class="step-view">' +
+            '<div class="section-header is-compact">' +
+              '<h1 class="step-heading">Installation Configuration</h1>' +
+            '</div>' +
+
+            '<div class="section-label">Installation Scope</div>' +
+            '<div class="scope-grid" role="radiogroup" aria-label="Installation Scope">' +
+              '<label class="choice-card' + (state.scope === 'user' ? ' is-selected' : '') + '" data-scope="user">' +
+                '<input type="radio" name="installScope" value="user" ' + (state.scope === 'user' ? 'checked' : '') + ' />' +
+                '<span class="radio-dot" aria-hidden="true"></span>' +
+                '<span class="choice-content">' +
+                  '<span class="choice-title">Current User</span>' +
+                  '<span class="choice-desc">Install for your account only. No elevation required.</span>' +
+                '</span>' +
+              '</label>' +
+              '<label class="choice-card' + (state.scope === 'machine' ? ' is-selected' : '') + '" data-scope="machine">' +
+                '<input type="radio" name="installScope" value="machine" ' + (state.scope === 'machine' ? 'checked' : '') + ' />' +
+                '<span class="radio-dot" aria-hidden="true"></span>' +
+                '<span class="choice-content">' +
+                  '<span class="choice-title"><span>All Users</span>' + svgUacShield() + '</span>' +
+                  '<span class="choice-desc">Install system-wide in Program Files.</span>' +
+                '</span>' +
+              '</label>' +
+            '</div>' +
+
+            '<div class="section-label">Destination Folder</div>' +
+            '<div class="path-row">' +
+              '<input type="text" class="path-input" id="installPathInput" value="' + escapeHtml(state.installPath) + '" aria-label="Destination folder path" />' +
+              '<button type="button" class="btn btn-secondary" id="btnBrowse">Browse\u2026</button>' +
+            '</div>' +
+
+            '<div class="section-label">Optional Components</div>' +
+            '<div class="components-grid">' + componentsHtml + '</div>' +
+
+            '<div class="disk-summary">' +
+              '<span>Core payload (' + BASE_INSTALL_MB + ' MB) + selected components</span>' +
+              '<span>Total required space: <strong id="diskTotalVal">' + calculateRequiredSpaceMb() + ' MB</strong></span>' +
+            '</div>' +
+          '</div>';
+
+        elPaneFooter.innerHTML =
+          '<div class="footer-left">' +
+            '<button type="button" class="btn btn-ghost" id="btnFooterCancel">Cancel</button>' +
+          '</div>' +
+          '<div class="footer-right">' +
+            '<button type="button" class="btn btn-secondary" id="btnBack">Back</button>' +
+            '<button type="button" class="btn btn-primary" id="btnStartInstall">Install</button>' +
+          '</div>';
+
+        var scopeRadios = elPaneBody.querySelectorAll('input[name="installScope"]');
+        for (var r = 0; r < scopeRadios.length; r++) {
+          scopeRadios[r].addEventListener('change', function (e) {
+            state.scope = e.target.value;
+            state.browseCycleIndex = 0;
+            state.installPath = SAMPLE_BROWSE_PATHS[state.scope][0];
+            renderInstallConfig();
+          });
+        }
+
+        var pathInput = document.getElementById('installPathInput');
+        pathInput.addEventListener('input', function () {
+          state.installPath = pathInput.value;
+        });
+
+        document.getElementById('btnBrowse').addEventListener('click', function () {
+          var sent = postHostMessage('dialog:browse', {
+            currentPath: state.installPath,
+            scope: state.scope
+          });
+          // Clean in-browser fallback when previewed outside native WebView2 host
+          if (!sent) {
+            var pool = SAMPLE_BROWSE_PATHS[state.scope];
+            state.browseCycleIndex = (state.browseCycleIndex + 1) % pool.length;
+            state.installPath = pool[state.browseCycleIndex];
+            pathInput.value = state.installPath;
+          }
+        });
+
+        var compChecks = elPaneBody.querySelectorAll('input[data-comp-id]');
+        for (var c = 0; c < compChecks.length; c++) {
+          compChecks[c].addEventListener('change', function (e) {
+            var id = e.target.getAttribute('data-comp-id');
+            state.components[id] = e.target.checked;
+            var diskEl = document.getElementById('diskTotalVal');
+            if (diskEl) diskEl.textContent = calculateRequiredSpaceMb() + ' MB';
+          });
+        }
+
+        document.getElementById('btnFooterCancel').addEventListener('click', handleCancelRequest);
+        document.getElementById('btnBack').addEventListener('click', function () {
+          state.stepIndex = 1;
+          render();
+        });
+        document.getElementById('btnStartInstall').addEventListener('click', function () {
+          state.stepIndex = 3;
+          startExecution();
+        });
+      }
+
+      /* -------------------- EXISTING INSTALL DETECTED VIEW -------------------- */
+      function renderDetectedView() {
+        elPaneBody.innerHTML =
+          '<div class="step-view">' +
+            '<div class="hero-header">' +
+              svgHeroAppIcon() +
+              '<div class="hero-title-group">' +
+                '<h1 class="step-heading">Existing Installation Detected</h1>' +
+                '<span class="accent-badge tabular">v' + escapeHtml(state.fromVersion) + ' Installed &middot; v' + escapeHtml(state.toVersion) + ' Available</span>' +
+              '</div>' +
+            '</div>' +
+            '<p class="step-desc">' +
+              escapeHtml(state.productName) + ' is already registered on this computer. Choose whether to update your installation in place or remove it.' +
+            '</p>' +
+
+            '<div class="uninstall-meta-strip detected-meta-strip">' +
+              '<div>' +
+                '<div class="info-label">Installed Version</div>' +
+                '<div class="info-value">' + escapeHtml(state.fromVersion) + ' (x64)</div>' +
+              '</div>' +
+              '<div class="min-w-0">' +
+                '<div class="info-label">Registered Path</div>' +
+                '<div class="path-card-value path-value-spaced">' + escapeHtml(state.preservedPath) + '</div>' +
+              '</div>' +
+            '</div>' +
+
+            '<div class="radio-stack" role="radiogroup" aria-label="Choose maintenance action">' +
+              '<label class="choice-card detected-action-card' + (state.detectedAction === 'update' ? ' is-selected' : '') + '" data-detected-action="update">' +
+                '<input type="radio" name="detectedAction" value="update" ' + (state.detectedAction === 'update' ? 'checked' : '') + ' />' +
+                '<span class="radio-dot" aria-hidden="true"></span>' +
+                '<span class="detected-action-icon">' + svgUpdateArrowIcon() + '</span>' +
+                '<span class="choice-content">' +
+                  '<span class="choice-title">Update to ' + escapeHtml(state.productName) + ' ' + escapeHtml(state.toVersion) + '</span>' +
+                  '<span class="choice-desc">Upgrade in place from v' + escapeHtml(state.fromVersion) + ' while preserving login, devices, and settings.</span>' +
+                '</span>' +
+              '</label>' +
+
+              '<label class="choice-card detected-action-card' + (state.detectedAction === 'uninstall' ? ' is-selected' : '') + '" data-detected-action="uninstall">' +
+                '<input type="radio" name="detectedAction" value="uninstall" ' + (state.detectedAction === 'uninstall' ? 'checked' : '') + ' />' +
+                '<span class="radio-dot" aria-hidden="true"></span>' +
+                '<span class="detected-action-icon">' + svgTrashIcon() + '</span>' +
+                '<span class="choice-content">' +
+                  '<span class="choice-title">Uninstall ' + escapeHtml(state.productName) + '</span>' +
+                  '<span class="choice-desc">Remove application binaries and optionally delete user data, integrations, and PATH entries.</span>' +
+                '</span>' +
+              '</label>' +
+            '</div>' +
+          '</div>';
+
+        elPaneFooter.innerHTML =
+          '<div class="footer-left">' +
+            '<button type="button" class="btn btn-ghost" id="btnFooterCancel">Cancel</button>' +
+          '</div>' +
+          '<div class="footer-right">' +
+            '<button type="button" class="btn btn-primary" id="btnDetectedContinue">Continue</button>' +
+          '</div>';
+
+        var radios = elPaneBody.querySelectorAll('input[name="detectedAction"]');
+        for (var i = 0; i < radios.length; i++) {
+          radios[i].addEventListener('change', function (e) {
+            state.detectedAction = e.target.value;
+            renderDetectedView();
+          });
+        }
+
+        var cards = elPaneBody.querySelectorAll('[data-detected-action]');
+        for (var j = 0; j < cards.length; j++) {
+          cards[j].addEventListener('dblclick', function (e) {
+            var action = e.currentTarget.getAttribute('data-detected-action');
+            state.detectedAction = action;
+            setMode(action, { fromDetected: true });
+          });
+        }
+
+        document.getElementById('btnFooterCancel').addEventListener('click', handleCancelRequest);
+        document.getElementById('btnDetectedContinue').addEventListener('click', function () {
+          setMode(state.detectedAction, { fromDetected: true });
+        });
+      }
+
+      /* -------------------- UPDATE MODE VIEWS (3 Steps) -------------------- */
+      function renderUpdateOverview() {
+        var notesHtml = '';
+        for (var n = 0; n < state.releaseNotes.length; n++) {
+          notesHtml += '<div class="release-item"><span class="release-dot" aria-hidden="true"></span><span>' + escapeHtml(state.releaseNotes[n]) + '</span></div>';
+        }
+        elPaneBody.innerHTML =
+          '<div class="step-view">' +
+            '<div class="hero-header">' +
+              svgHeroAppIcon() +
+              '<div class="hero-title-group">' +
+                '<h1 class="step-heading">Update ' + escapeHtml(state.productName) + '</h1>' +
+                '<span class="accent-badge tabular">v' + escapeHtml(state.fromVersion) + ' \u2192 v' + escapeHtml(state.toVersion) + '</span>' +
+              '</div>' +
+            '</div>' +
+            '<p class="step-desc">' +
+              'A new release is ready to install. Your saved login, trusted devices, and host settings will remain intact.' +
+            '</p>' +
+            '<div class="release-list" aria-label="Release notes">' +
+              notesHtml +
+            '</div>' +
+            '<div class="path-card">' +
+              '<span class="info-label">Preserved Installation Path</span>' +
+              '<span class="path-card-value">' + escapeHtml(state.preservedPath) + '</span>' +
+            '</div>' +
+          '</div>';
+
+        elPaneFooter.innerHTML =
+          '<div class="footer-left">' +
+            '<button type="button" class="btn btn-ghost" id="btnFooterCancel">Cancel</button>' +
+          '</div>' +
+          '<div class="footer-right">' +
+            (state.enteredFromDetected ? '<button type="button" class="btn btn-secondary" id="btnBackToDetected">Back</button>' : '') +
+            '<button type="button" class="btn btn-primary" id="btnNext">Next</button>' +
+          '</div>';
+
+        document.getElementById('btnFooterCancel').addEventListener('click', handleCancelRequest);
+        var btnBackDetected = document.getElementById('btnBackToDetected');
+        if (btnBackDetected) {
+          btnBackDetected.addEventListener('click', function () {
+            state.detectedAction = 'update';
+            setMode('detected');
+          });
+        }
+        document.getElementById('btnNext').addEventListener('click', function () {
+          state.stepIndex = 1;
+          render();
+        });
+      }
+
+      function renderUpdateProcessCheck() {
+        var canProceed = !state.processRunning || state.processStrategy === 'auto';
+
+        elPaneBody.innerHTML =
+          '<div class="step-view">' +
+            '<div class="section-header">' +
+              '<h1 class="step-heading">Process Check</h1>' +
+              '<p class="step-desc">' +
+                (state.processRunning
+                  ? 'Windows Restart Manager detected an active process locking files scheduled for update.'
+                  : 'All target files are unlocked and ready for delta update.') +
+              '</p>' +
+            '</div>' +
+
+            '<div class="process-card">' +
+              '<div class="process-left">' +
+                '<div class="process-icon-box">' + svgProcessIcon() + '</div>' +
+                '<div>' +
+                  '<div class="process-name">aether-windows.exe</div>' +
+                  '<div class="process-meta">' +
+                    (state.processRunning
+                      ? (state.runningProcesses.length > 0
+                          ? ('PID ' + state.runningProcesses.map(function (rp) { return rp.pid; }).join(', ') + (state.serviceRunning ? ' &middot; AetherService Running' : ''))
+                          : 'AetherService is currently running')
+                      : 'No active instances detected') +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+              '<span class="process-status-text' + (state.processRunning ? '' : ' is-clear') + '">' +
+                (state.isRechecking ? 'Checking\u2026' : (state.processRunning ? 'Running' : 'Closed')) +
+              '</span>' +
+            '</div>' +
+
+            '<div class="radio-stack" role="radiogroup" aria-label="Running process handling">' +
+              '<label class="choice-card is-mono' + (state.processStrategy === 'auto' ? ' is-selected' : '') + '">' +
+                '<input type="radio" name="processStrategy" value="auto" ' + (state.processStrategy === 'auto' ? 'checked' : '') + ' />' +
+                '<span class="radio-dot" aria-hidden="true"></span>' +
+                '<span class="choice-content">' +
+                  '<span class="choice-title">Automatically close and restart applications</span>' +
+                  '<span class="choice-desc">Setup will close AetherStudio.exe gracefully and reopen it once v2.4.1 finishes.</span>' +
+                '</span>' +
+              '</label>' +
+              '<label class="choice-card is-mono' + (state.processStrategy === 'manual' ? ' is-selected' : '') + '">' +
+                '<input type="radio" name="processStrategy" value="manual" ' + (state.processStrategy === 'manual' ? 'checked' : '') + ' />' +
+                '<span class="radio-dot" aria-hidden="true"></span>' +
+                '<span class="choice-content">' +
+                  '<span class="choice-title">I will close them manually</span>' +
+                  '<span class="choice-desc">Save your work and close Aether Studio, then run Re-check before updating.</span>' +
+                '</span>' +
+              '</label>' +
+            '</div>' +
+
+            (state.processStrategy === 'manual'
+              ? '<div class="recheck-bar">' +
+                  '<span class="recheck-hint">' +
+                    (state.processRunning
+                      ? 'Close AetherStudio.exe and select Re-check to unlock Update.'
+                      : 'Verified: AetherStudio.exe is no longer running.') +
+                  '</span>' +
+                  '<button type="button" class="btn btn-secondary btn-compact" id="btnRecheck" ' + (state.isRechecking ? 'disabled' : '') + '>' +
+                    (state.isRechecking ? 'Checking\u2026' : 'Re-check') +
+                  '</button>' +
+                '</div>'
+              : '') +
+          '</div>';
+
+        elPaneFooter.innerHTML =
+          '<div class="footer-left">' +
+            '<button type="button" class="btn btn-ghost" id="btnFooterCancel">Cancel</button>' +
+          '</div>' +
+          '<div class="footer-right">' +
+            '<button type="button" class="btn btn-secondary" id="btnBack">Back</button>' +
+            '<button type="button" class="btn btn-primary" id="btnStartUpdate" ' + (canProceed ? '' : 'disabled') + '>Update</button>' +
+          '</div>';
+
+        var radios = elPaneBody.querySelectorAll('input[name="processStrategy"]');
+        for (var i = 0; i < radios.length; i++) {
+          radios[i].addEventListener('change', function (e) {
+            state.processStrategy = e.target.value;
+            state.relaunchAfterUpdate = state.processStrategy === 'auto';
+            renderUpdateProcessCheck();
+          });
+        }
+
+        var btnRecheck = document.getElementById('btnRecheck');
+        if (btnRecheck) {
+          btnRecheck.addEventListener('click', function () {
+            state.isRechecking = true;
+            renderUpdateProcessCheck();
+            var sent = postHostMessage('process:closeRunning', {
+              action: 'recheck',
+              processName: 'AetherStudio.exe'
+            });
+            if (!sent) {
+              setTimeout(function () {
+                state.isRechecking = false;
+                state.processRunning = false;
+                renderUpdateProcessCheck();
+              }, 520);
+            }
+          });
+        }
+
+        document.getElementById('btnFooterCancel').addEventListener('click', handleCancelRequest);
+        document.getElementById('btnBack').addEventListener('click', function () {
+          state.stepIndex = 0;
+          render();
+        });
+        document.getElementById('btnStartUpdate').addEventListener('click', function () {
+          if (state.processRunning && state.processStrategy === 'auto') {
+            postHostMessage('process:closeRunning', {
+              action: 'autoCloseAndRestart',
+              processName: 'AetherStudio.exe'
+            });
+          }
+          state.stepIndex = 2;
+          startExecution();
+        });
+      }
+
+      /* -------------------- UNINSTALL MODE VIEWS (3 Steps) -------------------- */
+      function renderUninstallOptions() {
+        elPaneBody.innerHTML =
+          '<div class="step-view">' +
+            '<div class="section-header">' +
+              '<h1 class="step-heading">Uninstall ' + escapeHtml(state.productName) + '</h1>' +
+              '<p class="step-desc">Choose the application files and local workstation data you would like to remove.</p>' +
+            '</div>' +
+
+            '<div class="uninstall-meta-strip">' +
+              '<div>' +
+                '<div class="info-label">Installed Version</div>' +
+                '<div class="info-value">' + escapeHtml(state.fromVersion) + ' (x64)</div>' +
+              '</div>' +
+              '<div class="min-w-0">' +
+                '<div class="info-label">Installed Path</div>' +
+                '<div class="path-card-value path-value-spaced">' + escapeHtml(state.preservedPath) + '</div>' +
+              '</div>' +
+            '</div>' +
+
+            '<div class="option-stack">' +
+              '<div class="option-row is-locked">' +
+                '<div class="option-row-left">' +
+                  '<span class="check-control">' +
+                    '<input type="checkbox" checked disabled aria-label="Remove application binaries (required)" />' +
+                    '<span class="check-box">' + svgCheckboxMark() + '</span>' +
+                  '</span>' +
+                  '<div>' +
+                    '<div class="option-title"><span>Remove application binaries</span>' + svgLockIcon() + '</div>' +
+                    '<div class="option-sub">Core executables, runtime libraries, and shortcuts (required)</div>' +
+                  '</div>' +
+                '</div>' +
+                '<span class="comp-size">' + BASE_INSTALL_MB + ' MB</span>' +
+              '</div>' +
+
+              '<label class="option-row">' +
+                '<div class="option-row-left">' +
+                  '<span class="check-control">' +
+                    '<input type="checkbox" id="chkDeleteUserData" ' + (state.deleteUserData ? 'checked' : '') + ' />' +
+                    '<span class="check-box">' + svgCheckboxMark() + '</span>' +
+                  '</span>' +
+                  '<div>' +
+                    '<div class="option-title">Delete user data &amp; cache (<span class="mono-inline">' + escapeHtml(state.userDataPath) + '</span>)</div>' +
+                    '<div class="option-sub">Removes saved login, trusted devices, and host configuration</div>' +
+                  '</div>' +
+                '</div>' +
+                '<span class="comp-size">' + state.userDataSizeMb + ' MB</span>' +
+              '</label>' +
+
+              '<label class="option-row">' +
+                '<div class="option-row-left">' +
+                  '<span class="check-control">' +
+                    '<input type="checkbox" id="chkRemoveAssoc" ' + (state.removeAssocPath ? 'checked' : '') + ' />' +
+                    '<span class="check-box">' + svgCheckboxMark() + '</span>' +
+                  '</span>' +
+                  '<div>' +
+                    '<div class="option-title">Remove system integrations (aether://, PATH, VMulti)</div>' +
+                    '<div class="option-sub">Cleans autostart task, protocol handler, PATH, and optional driver</div>' +
+                  '</div>' +
+                '</div>' +
+                '<span class="comp-size">&lt;1 MB</span>' +
+              '</label>' +
+            '</div>' +
+          '</div>';
+
+        elPaneFooter.innerHTML =
+          '<div class="footer-left">' +
+            '<button type="button" class="btn btn-ghost" id="btnFooterCancel">Cancel</button>' +
+          '</div>' +
+          '<div class="footer-right">' +
+            (state.enteredFromDetected ? '<button type="button" class="btn btn-secondary" id="btnBackToDetected">Back</button>' : '') +
+            '<button type="button" class="btn btn-primary" id="btnNext">Next</button>' +
+          '</div>';
+
+        document.getElementById('chkDeleteUserData').addEventListener('change', function (e) {
+          if (e.target.checked) {
+            // Require explicit confirmation & backup acknowledgment before enabling deletion
+            e.target.checked = false;
+            state.deleteUserData = false;
+            openUserDataModal();
+            return;
+          }
+          state.deleteUserData = false;
+        });
+        document.getElementById('chkRemoveAssoc').addEventListener('change', function (e) {
+          state.removeAssocPath = e.target.checked;
+        });
+        document.getElementById('btnFooterCancel').addEventListener('click', handleCancelRequest);
+        var btnBackDetected = document.getElementById('btnBackToDetected');
+        if (btnBackDetected) {
+          btnBackDetected.addEventListener('click', function () {
+            state.detectedAction = 'uninstall';
+            setMode('detected');
+          });
+        }
+        document.getElementById('btnNext').addEventListener('click', function () {
+          state.stepIndex = 1;
+          render();
+        });
+      }
+
+      function renderUninstallConfirm() {
+        var reclaimedMb = calculateUninstallSpaceMb();
+        var itemsHtml =
+          '<div class="summary-item">' +
+            '<div>' +
+              '<div class="text-strong">Application binaries &amp; runtime</div>' +
+              '<div class="summary-item-sub">' + escapeHtml(state.preservedPath) + '</div>' +
+            '</div>' +
+            '<span class="comp-size">348 MB</span>' +
+          '</div>';
+
+        if (state.deleteUserData) {
+          itemsHtml +=
+            '<div class="summary-item">' +
+              '<div>' +
+                '<div class="text-strong">User data &amp; shader cache</div>' +
+                '<div class="summary-item-sub">%AppData%\\AetherStudio</div>' +
+              '</div>' +
+              '<span class="comp-size">142 MB</span>' +
+            '</div>';
+        }
+
+        if (state.removeAssocPath) {
+          itemsHtml +=
+            '<div class="summary-item">' +
+              '<div>' +
+                '<div class="text-strong">File associations &amp; PATH entries</div>' +
+                '<div class="summary-item-sub">.aeth handler &amp; CLI environment variable</div>' +
+              '</div>' +
+              '<span class="comp-size">4 MB</span>' +
+            '</div>';
+        }
+
+        elPaneBody.innerHTML =
+          '<div class="step-view">' +
+            '<div class="section-header">' +
+              '<h1 class="step-heading">Confirm Uninstall</h1>' +
+              '<p class="step-desc">Review the items scheduled for removal. Reclaimed disk space: <strong class="tabular text-strong">' + reclaimedMb + ' MB</strong>.</p>' +
+            '</div>' +
+            '<div class="summary-card">' + itemsHtml + '</div>' +
+            '<p class="hold-instruction">' +
+              'To prevent accidental removal, press and hold <strong>Hold to Uninstall</strong> (or hold Enter / Space while focused) for 3 seconds.' +
+            '</p>' +
+          '</div>';
+
+        elPaneFooter.innerHTML =
+          '<div class="footer-left">' +
+            '<button type="button" class="btn btn-secondary" id="btnBack">Back</button>' +
+          '</div>' +
+          '<div class="footer-right">' +
+            '<button type="button" class="btn-hold-destructive" id="btnHoldUninstall" aria-label="Hold for 3 seconds to uninstall Aether Studio">' +
+              '<span class="hold-fill" aria-hidden="true"></span>' +
+              '<span class="hold-layer hold-layer-base">' +
+                '<span>Hold to Uninstall</span>' +
+              '</span>' +
+              '<span class="hold-layer hold-layer-inverse" aria-hidden="true">' +
+                '<span>Hold to Uninstall</span>' +
+              '</span>' +
+            '</button>' +
+          '</div>';
+
+        document.getElementById('btnBack').addEventListener('click', function () {
+          state.stepIndex = 0;
+          render();
+        });
+
+        var btnHoldUninstall = document.getElementById('btnHoldUninstall');
+        activeHoldCleanups.push(
+          bindHoldToConfirm(btnHoldUninstall, 3000, function () {
+            state.stepIndex = 2;
+            startExecution();
+          })
+        );
+      }
+
+      /* -------------------- EXECUTION & COMPLETION VIEWS -------------------- */
+      function renderExecutionView() {
+        var titleMap = {
+          install: 'Installing ' + state.productName,
+          update: 'Updating ' + state.productName,
+          uninstall: 'Removing ' + state.productName
+        };
+        var descMap = {
+          install: 'Deploying version ' + state.toVersion + ' files and configuring your workstation.',
+          update: 'Applying verified update from v' + state.fromVersion + ' to v' + state.toVersion + '.',
+          uninstall: 'Removing selected application components and registry entries.'
+        };
+        var toggleClosedLabel = state.mode === 'uninstall' ? 'Show removal details' : 'Show installation details';
+        var toggleOpenLabel = state.mode === 'uninstall' ? 'Hide removal details' : 'Hide installation details';
+        var btnBusyLabel = state.executionError
+          ? 'Failed'
+          : (state.mode === 'install' ? 'Installing\u2026' : (state.mode === 'update' ? 'Updating\u2026' : 'Removing\u2026'));
+
+        var logRowsHtml = '';
+        for (var i = 0; i < state.logs.length; i++) {
+          logRowsHtml +=
+            '<div class="log-line">' +
+              '<span class="log-ts">[' + escapeHtml(state.logs[i].ts) + ']</span>' +
+              '<span class="log-msg">' + escapeHtml(state.logs[i].msg) + '</span>' +
+            '</div>';
+        }
+
+        elPaneBody.innerHTML =
+          '<div class="step-view">' +
+            '<div class="section-header">' +
+              '<h1 class="step-heading">' + titleMap[state.mode] + '</h1>' +
+              '<p class="step-desc">' + descMap[state.mode] + '</p>' +
+            '</div>' +
+            '<div class="progress-block">' +
+              '<div class="progress-meta">' +
+                '<span class="progress-task" id="progressTask">' + escapeHtml(state.currentTask) + '</span>' +
+                '<span class="progress-pct" id="progressPct">' + state.progress + '%</span>' +
+              '</div>' +
+              '<div class="progress-track" id="progressTrack" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + state.progress + '">' +
+                '<div class="progress-bar" id="progressBar"></div>' +
+              '</div>' +
+            '</div>' +
+            '<button type="button" class="details-toggle" id="btnToggleLog" aria-expanded="' + (state.logExpanded ? 'true' : 'false') + '" aria-controls="logPanel">' +
+              svgChevronRight() +
+              '<span id="toggleLogLabel">' + (state.logExpanded ? toggleOpenLabel : toggleClosedLabel) + '</span>' +
+            '</button>' +
+            '<div class="log-panel" id="logPanel"' + (state.logExpanded ? '' : ' hidden') + '>' + logRowsHtml + '</div>' +
+          '</div>';
+
+        elPaneFooter.innerHTML =
+          '<div class="footer-left">' +
+            (state.mode !== 'uninstall' || state.executionError
+              ? '<button type="button" class="btn btn-ghost" id="btnFooterCancel">' + (state.executionError ? 'Close' : 'Cancel') + '</button>'
+              : '') +
+          '</div>' +
+          '<div class="footer-right">' +
+            '<button type="button" class="btn btn-primary" disabled>' + btnBusyLabel + '</button>' +
+          '</div>';
+
+        var btnToggle = document.getElementById('btnToggleLog');
+        var logPanel = document.getElementById('logPanel');
+        var toggleLabel = document.getElementById('toggleLogLabel');
+        btnToggle.addEventListener('click', function () {
+          state.logExpanded = !state.logExpanded;
+          btnToggle.setAttribute('aria-expanded', state.logExpanded ? 'true' : 'false');
+          logPanel.hidden = !state.logExpanded;
+          toggleLabel.textContent = state.logExpanded ? toggleOpenLabel : toggleClosedLabel;
+          if (state.logExpanded) {
+            logPanel.scrollTop = logPanel.scrollHeight;
+          }
+        });
+
+        var btnCancel = document.getElementById('btnFooterCancel');
+        if (btnCancel) {
+          btnCancel.addEventListener('click', handleCancelRequest);
+        }
+        updateProgressDom();
+      }
+
+      function renderCompleteView() {
+        if (state.mode === 'install') {
+          elPaneBody.innerHTML =
+            '<div class="step-view">' +
+              '<div class="complete-wrap">' +
+                svgHeroAppIcon() +
+                '<div>' +
+                  '<h1 class="step-heading">' + escapeHtml(state.productName) + ' is Ready</h1>' +
+                  '<p class="step-desc">Version ' + escapeHtml(state.toVersion) + ' has been successfully installed on your computer.</p>' +
+                '</div>' +
+                '<div class="complete-meta-card">' +
+                  '<span class="info-label">Installed Location</span>' +
+                  '<span class="path-card-value">' + escapeHtml(state.installPath) + '</span>' +
+                '</div>' +
+                '<label class="launch-check">' +
+                  '<span class="check-control">' +
+                    '<input type="checkbox" id="chkLaunchApp" ' + (state.launchAfterInstall ? 'checked' : '') + ' />' +
+                    '<span class="check-box">' + svgCheckboxMark() + '</span>' +
+                  '</span>' +
+                  '<span>Launch ' + escapeHtml(state.productName) + '</span>' +
+                '</label>' +
+              '</div>' +
+            '</div>';
+
+          elPaneFooter.innerHTML =
+            '<div class="footer-left"></div>' +
+            '<div class="footer-right">' +
+              '<button type="button" class="btn btn-primary" id="btnFinish">Finish</button>' +
+            '</div>';
+
+          document.getElementById('chkLaunchApp').addEventListener('change', function (e) {
+            state.launchAfterInstall = e.target.checked;
+          });
+          document.getElementById('btnFinish').addEventListener('click', function (e) {
+            var sent = postHostMessage('installer:finish', {
+              launch: state.launchAfterInstall,
+              scope: state.scope,
+              path: state.installPath,
+              components: state.components
+            });
+            if (!sent) {
+              e.currentTarget.textContent = 'Finished';
+              e.currentTarget.disabled = true;
+            }
+          });
+          return;
+        }
+
+        if (state.mode === 'update') {
+          elPaneBody.innerHTML =
+            '<div class="step-view">' +
+              '<div class="complete-wrap">' +
+                svgHeroAppIcon() +
+                '<div>' +
+                  '<h1 class="step-heading">' + escapeHtml(state.productName) + ' Updated</h1>' +
+                  '<p class="step-desc">Your installation has been updated from v' + escapeHtml(state.fromVersion) + ' to v' + escapeHtml(state.toVersion) + '.</p>' +
+                '</div>' +
+                '<div class="complete-meta-card">' +
+                  '<span class="info-label">Updated Location</span>' +
+                  '<span class="path-card-value">' + escapeHtml(state.preservedPath) + '</span>' +
+                '</div>' +
+                '<label class="launch-check">' +
+                  '<span class="check-control">' +
+                    '<input type="checkbox" id="chkRelaunchApp" ' + (state.relaunchAfterUpdate ? 'checked' : '') + ' />' +
+                    '<span class="check-box">' + svgCheckboxMark() + '</span>' +
+                  '</span>' +
+                  '<span>Launch ' + escapeHtml(state.productName) + '</span>' +
+                '</label>' +
+              '</div>' +
+            '</div>';
+
+          elPaneFooter.innerHTML =
+            '<div class="footer-left"></div>' +
+            '<div class="footer-right">' +
+              '<button type="button" class="btn btn-primary" id="btnFinish">Finish</button>' +
+            '</div>';
+
+          document.getElementById('chkRelaunchApp').addEventListener('change', function (e) {
+            state.relaunchAfterUpdate = e.target.checked;
+          });
+          document.getElementById('btnFinish').addEventListener('click', function (e) {
+            var sent = postHostMessage('updater:finish', {
+              fromVersion: state.fromVersion,
+              toVersion: state.toVersion,
+              relaunch: state.relaunchAfterUpdate
+            });
+            if (!sent) {
+              e.currentTarget.textContent = 'Finished';
+              e.currentTarget.disabled = true;
+            }
+          });
+          return;
+        }
+
+        // Uninstall Complete
+        elPaneBody.innerHTML =
+          '<div class="step-view">' +
+            '<div class="complete-wrap">' +
+              svgMonochromeRemovedIcon() +
+              '<div>' +
+                '<h1 class="step-heading">' + escapeHtml(state.productName) + ' has been removed</h1>' +
+                '<p class="step-desc">All selected application binaries and configuration entries have been cleaned from this workstation.</p>' +
+              '</div>' +
+              '<div class="complete-meta-card">' +
+                '<span class="info-label">Cleanup Summary</span>' +
+                '<span class="text-medium">' +
+                  'Binaries removed' +
+                  (state.deleteUserData ? ' &middot; User data deleted' : ' &middot; User data preserved') +
+                  (state.removeAssocPath ? ' &middot; Associations &amp; PATH cleaned' : '') +
+                '</span>' +
+              '</div>' +
+            '</div>' +
+          '</div>';
+
+        elPaneFooter.innerHTML =
+          '<div class="footer-left"></div>' +
+          '<div class="footer-right">' +
+            '<button type="button" class="btn btn-primary" id="btnFinish">Finish</button>' +
+          '</div>';
+
+        document.getElementById('btnFinish').addEventListener('click', function (e) {
+          var sent = postHostMessage('uninstaller:finish', {
+            deletedUserData: state.deleteUserData,
+            removedAssocPath: state.removeAssocPath
+          });
+          if (!sent) {
+            e.currentTarget.textContent = 'Finished';
+            e.currentTarget.disabled = true;
+          }
+        });
+      }
+
+      /* ======================================================================
+         10. MASTER RENDER DISPATCHER & MODE ROUTING
+         ====================================================================== */
+      function render() {
+        cleanupHoldBindings();
+        renderStepper();
+
+        if (state.isCancelled) {
+          renderCancelledState();
+          return;
+        }
+
+        if (state.isExecuting || state.executionError) {
+          renderExecutionView();
+          return;
+        }
+
+        if (state.isComplete) {
+          renderCompleteView();
+          return;
+        }
+
+        if (state.mode === 'install') {
+          if (state.stepIndex === 0) renderInstallOverview();
+          else if (state.stepIndex === 1) renderInstallLicense();
+          else if (state.stepIndex === 2) renderInstallConfig();
+          else renderExecutionView();
+        } else if (state.mode === 'detected') {
+          renderDetectedView();
+        } else if (state.mode === 'update') {
+          if (state.stepIndex === 0) renderUpdateOverview();
+          else if (state.stepIndex === 1) renderUpdateProcessCheck();
+          else renderExecutionView();
+        } else if (state.mode === 'uninstall') {
+          if (state.stepIndex === 0) renderUninstallOptions();
+          else if (state.stepIndex === 1) renderUninstallConfirm();
+          else renderExecutionView();
+        }
+      }
+
+      function normalizeMode(raw) {
+        var value = String(raw || '').toLowerCase().trim();
+        if (value === 'detected' || value === 'update' || value === 'uninstall') return value;
+        return 'install';
+      }
+
+      function setMode(nextMode, options) {
+        var opts = options || {};
+        clearExecutionTimer();
+        closeCancelModal();
+        closeUserDataModal();
+        state.mode = normalizeMode(nextMode);
+        state.enteredFromDetected = Boolean(opts.fromDetected);
+        state.stepIndex = 0;
+        state.isExecuting = false;
+        state.isComplete = false;
+        state.isCancelled = false;
+        state.licenseTooltipVisible = false;
+        state.processRunning = true;
+        state.processStrategy = 'auto';
+        state.isRechecking = false;
+        state.progress = 0;
+        state.logs = [];
+        state.logExpanded = false;
+        render();
+        try {
+          window.dispatchEvent(new CustomEvent('aether:modechange', { detail: { mode: state.mode } }));
+        } catch (_) {}
+      }
+
+      function handleIncomingHostMessage(data) {
+        if (!data || typeof data !== 'object') return;
+        if (data.type === 'app:init' && data.payload) {
+          var p = data.payload;
+          state.productName = p.product_name || 'Aether';
+          state.publisher = p.publisher || 'Aether Project';
+          state.architecture = p.architecture || 'Windows x64 (64-bit)';
+          state.toVersion = p.version || state.toVersion;
+          state.buildDate = p.build_date || state.buildDate;
+          state.payloadSha256 = p.payload_sha256 || '';
+          state.userDataSizeMb = Number(p.user_data_size_mb || 0);
+          state.userDataPath = p.user_data_path || state.userDataPath;
+          if (typeof p.base_size_mb === 'number' && p.base_size_mb > 0) {
+            BASE_INSTALL_MB = p.base_size_mb;
+          }
+          if (p.default_user_path) {
+            SAMPLE_BROWSE_PATHS.user = [p.default_user_path];
+            if (state.scope === 'user') state.installPath = p.default_user_path;
+          }
+          if (p.default_machine_path) {
+            SAMPLE_BROWSE_PATHS.machine = [p.default_machine_path];
+            if (state.scope === 'machine') state.installPath = p.default_machine_path;
+          }
+          if (p.installed_version) state.fromVersion = p.installed_version;
+          if (p.installed_path) state.preservedPath = p.installed_path;
+          if (Array.isArray(p.release_notes) && p.release_notes.length > 0) {
+            state.releaseNotes = p.release_notes;
+          }
+          if (Array.isArray(p.components) && p.components.length > 0) {
+            INSTALL_COMPONENTS = p.components
+              .filter(function (c) { return c.available !== false; })
+              .map(function (c) {
+                return {
+                  id: c.id,
+                  name: c.name,
+                  sizeMb: Number(c.size_mb || 0),
+                  defaultChecked: Boolean(c.default_checked),
+                  requiresElevation: Boolean(c.requires_elevation)
+                };
+              });
+            var nextComps = {};
+            for (var ci = 0; ci < INSTALL_COMPONENTS.length; ci++) {
+              nextComps[INSTALL_COMPONENTS[ci].id] = INSTALL_COMPONENTS[ci].defaultChecked;
+            }
+            state.components = nextComps;
+          }
+          state.runningProcesses = Array.isArray(p.running_processes) ? p.running_processes : [];
+          state.serviceRunning = Boolean(p.service_running);
+          state.processRunning = state.runningProcesses.length > 0 || state.serviceRunning;
+
+          var badgeText = 'VERSION ' + state.toVersion + ' \u00B7 X64';
+          MODES.install.versionBadge = badgeText;
+          MODES.detected.versionBadge = badgeText;
+          MODES.update.versionBadge = badgeText;
+          MODES.uninstall.versionBadge = badgeText;
+          MODES.update.steps[0].sub = 'v' + state.fromVersion + ' \u2192 v' + state.toVersion;
+
+          setMode(p.mode || 'install');
+
+          // Resume automatically after UAC elevation
+          if (p.pending_action && p.pending_action.action) {
+            var pa = p.pending_action;
+            if (pa.action === 'install' && pa.install) {
+              state.scope = pa.install.scope || 'machine';
+              state.installPath = pa.install.path || state.installPath;
+              state.components = pa.install.components || state.components;
+              state.stepIndex = 3;
+              startExecution();
+            } else if (pa.action === 'update' && pa.update) {
+              state.processStrategy = pa.update.process_strategy || 'auto';
+              state.stepIndex = 2;
+              startExecution();
+            } else if (pa.action === 'uninstall' && pa.uninstall) {
+              state.deleteUserData = Boolean(pa.uninstall.delete_user_data);
+              state.removeAssocPath = Boolean(pa.uninstall.remove_assoc_path);
+              state.stepIndex = 2;
+              startExecution();
+            }
+          }
+
+          requestAnimationFrame(function () {
+            requestAnimationFrame(function () {
+              postHostMessage('window:show', {});
+            });
+          });
+        } else if (data.type === 'execution:progress' && data.payload) {
+          if (typeof data.payload.progress === 'number') {
+            state.progress = Math.max(0, Math.min(100, Math.round(data.payload.progress)));
+          }
+          if (data.payload.task) state.currentTask = String(data.payload.task);
+          if (data.payload.log) {
+            var logMsg = String(data.payload.log);
+            state.logs.push({ ts: formatTimestamp(), msg: logMsg });
+            appendLogLineDom(logMsg);
+          }
+          updateProgressDom();
+        } else if (data.type === 'execution:complete') {
+          state.progress = 100;
+          state.isExecuting = false;
+          state.isComplete = true;
+          render();
+        } else if (data.type === 'execution:error' && data.payload) {
+          state.isExecuting = false;
+          state.executionError = String(data.payload.message || 'Operation failed.');
+          state.logExpanded = true;
+          state.logs.push({ ts: formatTimestamp(), msg: 'ERROR: ' + state.executionError });
+          render();
+        } else if (data.type === 'mode:set') {
+          var targetMode = typeof data.payload === 'string' ? data.payload : (data.payload && data.payload.mode);
+          setMode(targetMode);
+        } else if (data.type === 'dialog:browseResult' && data.payload && data.payload.path) {
+          state.installPath = String(data.payload.path);
+          var input = document.getElementById('installPathInput');
+          if (input) input.value = state.installPath;
+        } else if (data.type === 'process:status' && data.payload) {
+          state.isRechecking = false;
+          state.processRunning = Boolean(data.payload.running);
+          state.runningProcesses = Array.isArray(data.payload.processes) ? data.payload.processes : [];
+          state.serviceRunning = Boolean(data.payload.serviceRunning);
+          if (state.mode === 'update' && state.stepIndex === 1) {
+            renderUpdateProcessCheck();
+          }
+        }
+      }
+      window.__aetherOnHostMessage = handleIncomingHostMessage;
+
+      /* ======================================================================
+         11. GLOBAL EVENT WIRING & BOOTSTRAP
+         ====================================================================== */
+      btnMinimize.addEventListener('click', function () {
+        postHostMessage('window:minimize', {});
+      });
+
+      btnClose.addEventListener('click', handleCancelRequest);
+      btnKeepSetup.addEventListener('click', closeCancelModal);
+
+      btnKeepUserData.addEventListener('click', function () {
+        state.deleteUserData = false;
+        var chk = document.getElementById('chkDeleteUserData');
+        if (chk) chk.checked = false;
+        closeUserDataModal();
+      });
+
+      btnConfirmDeleteUserData.addEventListener('click', function () {
+        state.deleteUserData = true;
+        var chk = document.getElementById('chkDeleteUserData');
+        if (chk) chk.checked = true;
+        closeUserDataModal();
+      });
+
+      btnOpenUserDataFolder.addEventListener('click', function () {
+        var sent = postHostMessage('shell:openPath', { path: state.userDataPath });
+        if (!sent) {
+          btnOpenUserDataFolder.textContent = 'Opened';
+          btnOpenUserDataFolder.disabled = true;
+          setTimeout(function () {
+            if (state.userDataModalOpen) {
+              btnOpenUserDataFolder.textContent = 'Open Folder';
+              btnOpenUserDataFolder.disabled = false;
+            }
+          }, 1200);
+        }
+      });
+
+      elCancelModal.addEventListener('click', function (e) {
+        if (e.target === elCancelModal) {
+          closeCancelModal();
+        }
+      });
+
+      elUserDataModal.addEventListener('click', function (e) {
+        if (e.target === elUserDataModal) {
+          closeUserDataModal();
+        }
+      });
+
+      function onInstallerKeyDown(e) {
+        if (e.key === 'Escape') {
+          if (state.userDataModalOpen) {
+            e.preventDefault();
+            closeUserDataModal();
+          } else if (state.cancelModalOpen) {
+            e.preventDefault();
+            closeCancelModal();
+          }
+        }
+      }
+      document.addEventListener('keydown', onInstallerKeyDown);
+
+      var cleanupExitHold = bindHoldToConfirm(btnHoldExit, 3000, function () {
+        clearExecutionTimer();
+        closeCancelModal();
+        var sent = postHostMessage('window:close', {
+          mode: state.mode,
+          reason: 'user_cancelled'
+        });
+        if (!sent) {
+          state.isExecuting = false;
+          state.isCancelled = true;
+          render();
+        }
+      });
+
+      function onInstallerMessage(event) {
+        handleIncomingHostMessage(event.data);
+      }
+
+      // Listen for native WebView2 host messages
+      if (window.chrome && window.chrome.webview && typeof window.chrome.webview.addEventListener === 'function') {
+        window.chrome.webview.addEventListener('message', onInstallerMessage);
+      }
+
+      // Also support standard window.postMessage when embedded as a preview template
+      window.addEventListener('message', onInstallerMessage);
+
+      window.__aetherInstallerTeardown = function () {
+        clearExecutionTimer();
+        cleanupHoldBindings();
+        if (typeof cleanupExitHold === 'function') cleanupExitHold();
+        document.removeEventListener('keydown', onInstallerKeyDown);
+        window.removeEventListener('message', onInstallerMessage);
+        if (window.chrome && window.chrome.webview && typeof window.chrome.webview.removeEventListener === 'function') {
+          window.chrome.webview.removeEventListener('message', onInstallerMessage);
+        }
+      };
+
+      var elTitlebar = document.getElementById('titlebar');
+      if (elTitlebar) {
+        elTitlebar.addEventListener('pointerdown', function (e) {
+          if (e.button !== 0) return;
+          if (e.target && e.target.closest && e.target.closest('.win-controls, button')) return;
+          postHostMessage('window:drag', {});
+        });
+      }
+
+      // Read initial lifecycle mode from URL query ?mode=install|update|uninstall
+      var params = new URLSearchParams(window.location.search);
+      setMode(params.get('mode'));
+      if (isNativeHost()) {
+        postHostMessage('app:ready', {});
+      }
+    })();
+  </script>
+</body>
+</html>

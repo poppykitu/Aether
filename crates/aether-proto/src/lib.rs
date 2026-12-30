@@ -3,21 +3,27 @@ pub mod audio;
 pub mod control;
 pub mod fec;
 pub mod handshake;
+pub mod host_ipc;
 pub mod packets;
+pub mod settings;
 
 #[cfg(feature = "opus")]
 pub use audio::{OpusAudioDecoder, OpusAudioEncoder};
 
 pub use control::ReliableControlChannel;
-pub use fec::{compute_parity_shards, FecDecoder, FecEncoder};
+pub use fec::{compute_parity_shards, decode_fec_shards, FecDecoder, FecEncoder};
 pub use handshake::{AetherKeypair, HandshakeSession, TransportCipher};
+pub use host_ipc::{
+    encode_pin_ready_tag, extract_pin_from_ready_tag, EndReason, HostCommand, HostEvent,
+    HostServiceConfig, Route, HOST_PIPE_NAME,
+};
 pub use packets::{
     encode_packet, negotiate_stream_config, recommended_max_bitrate_kbps, ChromaFormat,
     ClientPermissions, ControlMessage, ControllerKind, DecoderCapabilities, DisplayMode,
     FeedbackPacket, GamepadState, InputEvent, NegotiatedStreamConfig, PacketHeader, PacketType,
-    ProtoError, StreamConfig, VideoCodec, AETHER_HEADER_LEN, AETHER_MAGIC,
-    AETHER_PROTOCOL_VERSION,
+    ProtoError, StreamConfig, VideoCodec, AETHER_HEADER_LEN, AETHER_MAGIC, AETHER_PROTOCOL_VERSION,
 };
+pub use settings::{recommend_bitrate_for_link, HostConfig, NetworkProbeResult, StreamSettings};
 
 #[cfg(test)]
 mod tests {
@@ -97,6 +103,8 @@ mod tests {
             max_height: 1080,
             max_fps: 120,
             use_vdd: true,
+            max_bitrate_kbps: None,
+            encode_scale_pct: None,
         };
         let neg1 = negotiate_stream_config(&av1_client, &host_codecs, true, false, 40_000);
         assert_eq!(neg1.codec, VideoCodec::Av1);
@@ -112,6 +120,8 @@ mod tests {
             max_height: 1440,
             max_fps: 144,
             use_vdd: true,
+            max_bitrate_kbps: None,
+            encode_scale_pct: None,
         };
         let neg2 = negotiate_stream_config(&desktop_client, &host_codecs, true, true, 80_000);
         assert_eq!(neg2.codec, VideoCodec::Hevc);
@@ -126,6 +136,8 @@ mod tests {
             max_height: 1080,
             max_fps: 60,
             use_vdd: true,
+            max_bitrate_kbps: None,
+            encode_scale_pct: None,
         };
         let neg3 = negotiate_stream_config(&legacy_client, &host_codecs, true, false, 20_000);
         assert_eq!(neg3.codec, VideoCodec::H264);

@@ -20,6 +20,26 @@ pub const MAX_UDP_PAYLOAD_BYTES: usize = 1300;
 /// Idle NAT keep-alive interval (1-byte heartbeat) to prevent CGNAT state table expiration.
 pub const NAT_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// Resolves a STUN address string (either `ip:port` or `hostname:port` like `stun.l.google.com:19302`)
+/// into a `SocketAddr`, preferring IPv4 for `0.0.0.0` UDP sockets.
+pub async fn resolve_stun_addr(addr: &str) -> anyhow::Result<SocketAddr> {
+    let trimmed = addr.trim();
+    if let Ok(sock) = trimmed.parse::<SocketAddr>() {
+        return Ok(sock);
+    }
+    let resolved = tokio::net::lookup_host(trimmed).await?;
+    let mut fallback = None;
+    for candidate in resolved {
+        if candidate.is_ipv4() {
+            return Ok(candidate);
+        }
+        if fallback.is_none() {
+            fallback = Some(candidate);
+        }
+    }
+    fallback.ok_or_else(|| anyhow::anyhow!("cannot resolve STUN address: {trimmed}"))
+}
+
 /// Phase 4: Tunes the persistent UDP socket for ultra-low-latency streaming:
 /// - Sets IP_TOS = 0x10 (IPTOS_LOWDELAY) for QoS priority.
 /// - Configures send/receive kernel buffers to avoid drops without excessive bufferbloat.
@@ -36,10 +56,7 @@ pub fn tune_low_latency_udp_socket(
 
 /// Phase 1: Gathers Host (LAN), UPnP-mapped, and Multi-STUN Server-Reflexive candidates
 /// on a single persistent UDP socket and classifies the peer's NAT profile (Cone vs Symmetric + Delta).
-pub async fn profile_nat(
-    socket: &UdpSocket,
-    primary_stun: SocketAddr,
-) -> PeerNetworkProfile {
+pub async fn profile_nat(socket: &UdpSocket, primary_stun: SocketAddr) -> PeerNetworkProfile {
     profile_nat_with_rx(socket, primary_stun, None).await
 }
 
@@ -53,6 +70,21 @@ pub async fn profile_nat_with_rx(
     let mut candidates = Vec::new();
     let local_port = socket.local_addr().map(|a| a.port()).unwrap_or(0);
 
+    let upnp_fut = async {
+        if let Some(lan_ip) = local_lan_ipv4() {
+            let lan_addr = SocketAddr::new(lan_ip.into(), local_port);
+            if let Ok(Some(upnp_addr)) = tokio::time::timeout(
+                std::time::Duration::from_millis(450),
+                try_upnp_map(lan_addr, 3600),
+            )
+            .await
+            {
+                return Some(upnp_addr);
+            }
+        }
+        None
+    };
+
     if let Some(lan_ip) = local_lan_ipv4() {
         let lan_addr = SocketAddr::new(lan_ip.into(), local_port);
         candidates.push(IceCandidate {
@@ -60,23 +92,21 @@ pub async fn profile_nat_with_rx(
             kind: CandidateKind::Host,
             priority: 100,
         });
-
-        if let Ok(Some(upnp_addr)) = tokio::time::timeout(
-            std::time::Duration::from_millis(1200),
-            try_upnp_map(lan_addr, 3600),
-        )
-        .await
-        {
-            candidates.push(IceCandidate {
-                addr: upnp_addr,
-                kind: CandidateKind::UpnpMapped,
-                priority: 90,
-            });
-        }
     }
 
-    let servers = default_stun_servers(primary_stun).await;
-    let mapped = query_stun_multi_with_rx(socket, &servers, ext_rx).await;
+    let stun_fut = async {
+        let servers = default_stun_servers(primary_stun).await;
+        query_stun_multi_with_rx(socket, &servers, ext_rx).await
+    };
+
+    let (upnp_res, mapped) = tokio::join!(upnp_fut, stun_fut);
+    if let Some(upnp_addr) = upnp_res {
+        candidates.push(IceCandidate {
+            addr: upnp_addr,
+            kind: CandidateKind::UpnpMapped,
+            priority: 90,
+        });
+    }
     for (_, srflx) in mapped {
         candidates.push(IceCandidate {
             addr: srflx,
@@ -134,9 +164,50 @@ pub async fn gather_candidates(
     candidates
 }
 
+fn is_private_ipv4(ip: &std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_loopback(),
+        std::net::IpAddr::V6(_) => false,
+    }
+}
+
+fn same_ipv4_slash24(a: &std::net::IpAddr, b: &std::net::IpAddr) -> bool {
+    match (a, b) {
+        (std::net::IpAddr::V4(va), std::net::IpAddr::V4(vb)) => {
+            let oa = va.octets();
+            let ob = vb.octets();
+            (va.is_private()
+                && vb.is_private()
+                && oa[0] == ob[0]
+                && oa[1] == ob[1]
+                && oa[2] == ob[2])
+                || (va.is_loopback() && vb.is_loopback())
+        }
+        _ => false,
+    }
+}
+
+/// Returns `true` when both peers appear to be on the same LAN (matching private `/24` subnet
+/// or matching non-empty public IPv4 behind the same router).
+pub fn is_same_lan(local: &PeerNetworkProfile, remote: &PeerNetworkProfile) -> bool {
+    if let (Some(lp), Some(rp)) = (local.public_ip, remote.public_ip) {
+        if lp == rp {
+            return true;
+        }
+    }
+    for lc in &local.candidates {
+        for rc in &remote.candidates {
+            if same_ipv4_slash24(&lc.addr.ip(), &rc.addr.ip()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Phase 3: Builds adaptive UDP hole-punching target endpoints from local and remote NAT profiles:
-/// - Includes LAN, UPnP, and observed STUN endpoints.
-/// - For Cone-to-Symmetric: predicts `Port_2 + k * Delta` plus a targeted Birthday Paradox window.
+/// - Detects same-LAN peers first: prioritizes private IPv4 candidates and skips random port spray.
+/// - For Cone-to-Symmetric (4G/CGNAT): predicts `Port_2 + k * Delta` plus a targeted Birthday Paradox window.
 /// - For Symmetric-to-Symmetric: applies Birthday Paradox port spray around `Port_2 + Delta`.
 pub fn build_adaptive_targets(
     local: &PeerNetworkProfile,
@@ -150,8 +221,22 @@ pub fn build_adaptive_targets(
         }
     };
 
+    let same_lan = is_same_lan(local, remote);
+
+    // Always prioritize private/LAN candidates first so Wi-Fi/LAN connects in <50ms
     for c in &remote.candidates {
-        push_unique(c.addr);
+        if is_private_ipv4(&c.addr.ip()) {
+            push_unique(c.addr);
+        }
+    }
+    for c in &remote.candidates {
+        if !is_private_ipv4(&c.addr.ip()) {
+            push_unique(c.addr);
+        }
+    }
+
+    if same_lan {
+        return targets;
     }
 
     if let Some(pub_ip) = remote.public_ip {
@@ -198,10 +283,15 @@ pub async fn punch_udp_hole_adaptive_multi(
     session_id: u32,
     timeout: std::time::Duration,
 ) -> anyhow::Result<(Arc<UdpSocket>, SocketAddr)> {
-    if local.nat_type != NatType::Symmetric {
-        let peer =
-            punch_udp_hole_adaptive(Arc::clone(&primary_socket), local, remote, session_id, timeout)
-                .await?;
+    if local.nat_type != NatType::Symmetric || is_same_lan(local, remote) {
+        let peer = punch_udp_hole_adaptive(
+            Arc::clone(&primary_socket),
+            local,
+            remote,
+            session_id,
+            timeout,
+        )
+        .await?;
         return Ok((primary_socket, peer));
     }
 
@@ -241,7 +331,7 @@ pub async fn punch_udp_hole_adaptive_multi(
         let ping = ping.clone();
         let targets = primary_targets.clone();
         handles.push(tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_millis(350));
+            let mut interval = tokio::time::interval(std::time::Duration::from_millis(120));
             let mut buf = [0u8; 256];
             loop {
                 tokio::select! {
@@ -287,7 +377,10 @@ pub async fn punch_udp_hole_adaptive_multi(
                 started.elapsed().as_millis()
             );
             if pkt_type == PacketType::Ping {
-                let pong = encode_packet(&PacketHeader::new(PacketType::Pong, session_id, seq), b"ICE");
+                let pong = encode_packet(
+                    &PacketHeader::new(PacketType::Pong, session_id, seq),
+                    b"ICE",
+                );
                 let _ = winning_sock.send_to(&pong, peer).await;
             }
             Ok((winning_sock, peer))
@@ -333,10 +426,10 @@ pub async fn punch_udp_hole_adaptive(
 
     let ping = encode_packet(&PacketHeader::new(PacketType::Ping, session_id, 1), b"ICE");
     let deadline = tokio::time::Instant::now() + timeout;
-    let mut interval = tokio::time::interval(std::time::Duration::from_millis(45));
+    let mut interval = tokio::time::interval(std::time::Duration::from_millis(25));
     let mut buf = [0u8; 256];
     let mut cursor = 0usize;
-    let batch_size = 24usize;
+    let batch_size = 80usize;
     let mut ticks = 0u32;
 
     loop {
@@ -358,7 +451,7 @@ pub async fn punch_udp_hole_adaptive(
             }
             _ = interval.tick() => {
                 ticks += 1;
-                if ticks % 33 == 0 {
+                if ticks.is_multiple_of(33) {
                     tracing::info!(
                         "[ICE-ADAPTIVE] spraying cursor={}/{} elapsed_ms={}",
                         cursor,
@@ -467,8 +560,16 @@ mod tests {
         let a1 = s1.local_addr().unwrap();
         let a2 = s2.local_addr().unwrap();
 
-        let c1 = vec![IceCandidate { addr: a1, kind: CandidateKind::Host, priority: 100 }];
-        let c2 = vec![IceCandidate { addr: a2, kind: CandidateKind::Host, priority: 100 }];
+        let c1 = vec![IceCandidate {
+            addr: a1,
+            kind: CandidateKind::Host,
+            priority: 100,
+        }];
+        let c2 = vec![IceCandidate {
+            addr: a2,
+            kind: CandidateKind::Host,
+            priority: 100,
+        }];
 
         let (r1, r2) = tokio::join!(
             punch_udp_hole(s1, &c2, 42, std::time::Duration::from_secs(2)),
@@ -494,15 +595,31 @@ mod tests {
     #[test]
     fn nat_profiling_and_adaptive_targets() {
         let cone = PeerNetworkProfile::from_candidates(vec![
-            IceCandidate { addr: "117.7.213.189:49000".parse().unwrap(), kind: CandidateKind::ServerReflexive, priority: 80 },
-            IceCandidate { addr: "117.7.213.189:49000".parse().unwrap(), kind: CandidateKind::ServerReflexive, priority: 80 },
+            IceCandidate {
+                addr: "117.7.213.189:49000".parse().unwrap(),
+                kind: CandidateKind::ServerReflexive,
+                priority: 80,
+            },
+            IceCandidate {
+                addr: "117.7.213.189:49000".parse().unwrap(),
+                kind: CandidateKind::ServerReflexive,
+                priority: 80,
+            },
         ]);
         assert_eq!(cone.nat_type, NatType::Cone);
         assert_eq!(cone.delta, 0);
 
         let sym = PeerNetworkProfile::from_candidates(vec![
-            IceCandidate { addr: "59.153.251.14:3306".parse().unwrap(), kind: CandidateKind::ServerReflexive, priority: 80 },
-            IceCandidate { addr: "59.153.251.14:3310".parse().unwrap(), kind: CandidateKind::ServerReflexive, priority: 80 },
+            IceCandidate {
+                addr: "59.153.251.14:3306".parse().unwrap(),
+                kind: CandidateKind::ServerReflexive,
+                priority: 80,
+            },
+            IceCandidate {
+                addr: "59.153.251.14:3310".parse().unwrap(),
+                kind: CandidateKind::ServerReflexive,
+                priority: 80,
+            },
         ]);
         assert_eq!(sym.nat_type, NatType::Symmetric);
         assert_eq!(sym.delta, 4);

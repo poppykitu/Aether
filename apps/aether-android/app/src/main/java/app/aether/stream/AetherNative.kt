@@ -1,8 +1,11 @@
 package app.aether.stream
 
 object AetherNative {
-    init {
+    val isLoaded: Boolean = try {
         System.loadLibrary("aether_android_jni")
+        true
+    } catch (_: UnsatisfiedLinkError) {
+        false
     }
 
     external fun buildCapabilitiesJson(
@@ -14,12 +17,27 @@ object AetherNative {
         maxWidth: Int,
         maxHeight: Int,
         maxFps: Int,
-        useVdd: Boolean
+        useVdd: Boolean,
+        maxBitrateKbps: Int,
+        encodeScalePct: Int = 100
     ): String
 
     external fun nativeDiscoverDevices(
         signalWsUrl: String,
         googleToken: String
+    ): String
+
+    external fun nativeClaimPairQr(
+        signalWsUrl: String,
+        pairToken: String,
+        deviceId: String,
+        deviceName: String
+    ): String
+
+    external fun nativeApproveLoginQr(
+        signalWsUrl: String,
+        authToken: String,
+        loginToken: String
     ): String
 
     external fun nativeStartSession(
@@ -36,6 +54,8 @@ object AetherNative {
     external fun nativeSendMouseRel(dx: Int, dy: Int)
     external fun nativeSendMouseAbs(xNorm: Float, yNorm: Float)
     external fun nativeSendMouseBtn(button: Int, pressed: Boolean)
+    external fun nativeSendMouseWheel(deltaX: Int, deltaY: Int)
+    external fun nativeSendMicPcm(pcmData: ByteArray, sampleRate: Int, channels: Int)
     external fun nativeSendTouch(pointerId: Int, xNorm: Float, yNorm: Float, phase: Int)
     external fun nativeSendGamepad(
         buttons: Int,
@@ -54,5 +74,12 @@ object AetherNative {
         fun onLog(msg: String)
         fun onNegotiated(codecId: Int, width: Int, height: Int)
         fun onVideoFrame(nalData: ByteArray)
+        fun onAudioFrame(opusData: ByteArray, sampleRate: Int)
+        fun onAudioPcmFrame(pcmData: ByteArray, sampleRate: Int) {}
+        fun onRumble(largeMotor: Int, smallMotor: Int)
+        fun onMetrics(rttMs: Float, jitterMs: Float, lossPct: Float, bitrateKbps: Int) {}
+        fun onVideoLatency(videoMs: Float) {}
+        fun onCursorShape(width: Int, height: Int, hotspotX: Int, hotspotY: Int, rgba: ByteArray) {}
+        fun onLanEndpoint(addr: String) {}
     }
 }

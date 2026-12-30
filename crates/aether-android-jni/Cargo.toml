@@ -9,6 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 aether-proto = { path = "../aether-proto", default-features = false }
+aether-client-core = { path = "../aether-client-core" }
 aether-nat = { path = "../aether-nat" }
 jni = "0.21"
 tokio.workspace = true

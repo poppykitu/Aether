@@ -6,9 +6,11 @@ members = [
     "crates/aether-signaling",
     "crates/aether-host",
     "crates/aether-client",
+    "crates/aether-client-core",
     "crates/aether-win-native",
     "crates/aether-android-jni",
-    "apps/aether-ui/src-tauri",
+    "crates/aether-setup",
+    "apps/aether-windows/src-tauri",
 ]
 
 [workspace.package]
@@ -29,3 +31,11 @@ snow = "0.9"
 reed-solomon-erasure = "6.0"
 rand = "0.8"
 uuid = { version = "1.11", features = ["v4", "serde"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+too_many_arguments = "warn"

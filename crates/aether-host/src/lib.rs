@@ -1,5 +1,18 @@
 pub mod abr;
+pub mod capture;
+pub mod ipc;
 pub mod permissions;
+pub mod runtime;
+pub mod security;
+pub mod session;
+pub mod signaling;
+pub mod win_backend;
+#[cfg(target_os = "windows")]
+pub mod win_service;
+
+pub use ipc::{channel_sink, stdout_sink, HostEventSink};
+pub use runtime::{run_host, HostRuntimeOptions};
+pub use signaling::SignalingEndpointConfig;
 
 use aether_proto::{DisplayMode, InputEvent, StreamConfig};
 use anyhow::Result;

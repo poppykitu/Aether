@@ -42,8 +42,43 @@ struct AetherRendererCtx {
     bool closed = false;
     bool mf_started = false;
     bool mouse_locked = false;
+    bool fullscreen = false;
+    WINDOWPLACEMENT prev_placement{ sizeof(WINDOWPLACEMENT) };
     std::deque<AetherClientInputEvent> input_queue;
 };
+
+static void toggle_fullscreen(AetherRendererCtx* ctx) {
+    if (!ctx || !ctx->hwnd) return;
+    DWORD style = static_cast<DWORD>(GetWindowLongPtrA(ctx->hwnd, GWL_STYLE));
+    if (!ctx->fullscreen) {
+        ctx->prev_placement.length = sizeof(WINDOWPLACEMENT);
+        GetWindowPlacement(ctx->hwnd, &ctx->prev_placement);
+        MONITORINFO mi{ sizeof(MONITORINFO) };
+        if (GetMonitorInfoA(MonitorFromWindow(ctx->hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+            SetWindowLongPtrA(ctx->hwnd, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
+            SetWindowPos(
+                ctx->hwnd,
+                HWND_TOP,
+                mi.rcMonitor.left,
+                mi.rcMonitor.top,
+                mi.rcMonitor.right - mi.rcMonitor.left,
+                mi.rcMonitor.bottom - mi.rcMonitor.top,
+                SWP_NOOWNERZORDER | SWP_FRAMECHANGED
+            );
+            ctx->fullscreen = true;
+        }
+    } else {
+        SetWindowLongPtrA(ctx->hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+        SetWindowPlacement(ctx->hwnd, &ctx->prev_placement);
+        SetWindowPos(
+            ctx->hwnd,
+            nullptr,
+            0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED
+        );
+        ctx->fullscreen = false;
+    }
+}
 
 static void set_mouse_lock(AetherRendererCtx* ctx, bool lock) {
     if (!ctx || ctx->mouse_locked == lock) return;
@@ -58,11 +93,11 @@ static void set_mouse_lock(AetherRendererCtx* ctx, bool lock) {
         ClipCursor(&clip);
         SetCursorPos((tl.x + br.x) / 2, (tl.y + br.y) / 2);
         while (ShowCursor(FALSE) >= 0) {}
-        SetWindowTextA(ctx->hwnd, "Aether Stream (LAN) [FPS Mouse Locked - F8 to unlock]");
+        SetWindowTextA(ctx->hwnd, "Aether Stream [Mouse Locked | F8: Unlock | F11: Fullscreen]");
     } else {
         ClipCursor(nullptr);
         while (ShowCursor(TRUE) < 0) {}
-        SetWindowTextA(ctx->hwnd, "Aether Stream (LAN) [Press F8 for FPS Mouse Lock]");
+        SetWindowTextA(ctx->hwnd, "Aether Stream [F8: Mouse Lock | F11: Fullscreen | Ctrl+Alt+Shift+Q: Exit]");
     }
 }
 
@@ -257,6 +292,18 @@ static LRESULT CALLBACK aether_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             case WM_SYSKEYUP: {
                 if (msg == WM_KEYDOWN && wp == VK_F8) {
                     set_mouse_lock(ctx, !ctx->mouse_locked);
+                    return 0;
+                }
+                if (msg == WM_KEYDOWN && wp == VK_F11) {
+                    toggle_fullscreen(ctx);
+                    return 0;
+                }
+                if (msg == WM_KEYDOWN && wp == 'Q'
+                    && (GetKeyState(VK_CONTROL) & 0x8000)
+                    && (GetKeyState(VK_MENU) & 0x8000)
+                    && (GetKeyState(VK_SHIFT) & 0x8000)) {
+                    set_mouse_lock(ctx, false);
+                    PostMessageA(ctx->hwnd, WM_CLOSE, 0, 0);
                     return 0;
                 }
                 AetherClientInputEvent ev{};

@@ -75,17 +75,19 @@ mod tests {
         );
         assert!(!gate.allow_input(&InputEvent::MouseMoveRelative { dx: 1, dy: 1 }));
         assert!(gate.allow_mic());
-        assert!(gate.allow_input(&InputEvent::Gamepad(aether_proto::GamepadState {
-            player_index: 1,
-            kind: aether_proto::ControllerKind::XboxSeriesXS,
-            buttons: 0,
-            left_trigger: 0,
-            right_trigger: 0,
-            thumb_lx: 0,
-            thumb_ly: 0,
-            thumb_rx: 0,
-            thumb_ry: 0,
-            share_pressed: true,
-        })));
+        assert!(
+            gate.allow_input(&InputEvent::Gamepad(aether_proto::GamepadState {
+                player_index: 1,
+                kind: aether_proto::ControllerKind::XboxSeriesXS,
+                buttons: 0,
+                left_trigger: 0,
+                right_trigger: 0,
+                thumb_lx: 0,
+                thumb_ly: 0,
+                thumb_rx: 0,
+                thumb_ry: 0,
+                share_pressed: true,
+            }))
+        );
     }
 }

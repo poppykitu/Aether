@@ -16,7 +16,11 @@ pub struct LanBeacon {
 }
 
 impl LanBeacon {
-    pub fn new(device_id: impl Into<String>, device_name: impl Into<String>, stream_port: u16) -> Self {
+    pub fn new(
+        device_id: impl Into<String>,
+        device_name: impl Into<String>,
+        stream_port: u16,
+    ) -> Self {
         Self {
             service: "_aether._udp.local".into(),
             device_id: device_id.into(),
@@ -30,13 +34,18 @@ impl LanBeacon {
 pub async fn send_lan_beacon(beacon: &LanBeacon) -> anyhow::Result<()> {
     let sock = UdpSocket::bind("0.0.0.0:0").await?;
     let payload = serde_json::to_vec(beacon)?;
-    let target = SocketAddr::V4(SocketAddrV4::new(AETHER_LAN_MCAST_ADDR, AETHER_LAN_DISCOVERY_PORT));
+    let target = SocketAddr::V4(SocketAddrV4::new(
+        AETHER_LAN_MCAST_ADDR,
+        AETHER_LAN_DISCOVERY_PORT,
+    ));
     sock.send_to(&payload, target).await?;
     Ok(())
 }
 
 /// Listens for one Aether Host LAN beacon within `timeout`.
-pub async fn discover_lan_host(timeout: std::time::Duration) -> anyhow::Result<(LanBeacon, SocketAddr)> {
+pub async fn discover_lan_host(
+    timeout: std::time::Duration,
+) -> anyhow::Result<(LanBeacon, SocketAddr)> {
     let sock = UdpSocket::bind(SocketAddr::V4(SocketAddrV4::new(
         Ipv4Addr::UNSPECIFIED,
         AETHER_LAN_DISCOVERY_PORT,

@@ -1,0 +1,15 @@
+[package]
+name = "aether-client-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aether-nat = { path = "../aether-nat" }
+aether-proto = { path = "../aether-proto", default-features = false }
+anyhow.workspace = true
+base64 = "0.22"
+bytes.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

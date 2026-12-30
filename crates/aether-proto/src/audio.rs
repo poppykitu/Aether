@@ -43,8 +43,17 @@ impl OpusAudioDecoder {
     }
 
     /// Decodes an Opus packet into `out_pcm` (returns decoded frames per channel).
-    pub fn decode(&mut self, packet: &[u8], out_pcm: &mut [i16], fec: bool) -> Result<usize, ProtoError> {
-        let input = if packet.is_empty() { None } else { Some(packet) };
+    pub fn decode(
+        &mut self,
+        packet: &[u8],
+        out_pcm: &mut [i16],
+        fec: bool,
+    ) -> Result<usize, ProtoError> {
+        let input = if packet.is_empty() {
+            None
+        } else {
+            Some(packet)
+        };
         self.inner
             .decode(input, out_pcm, fec)
             .map_err(|e| ProtoError::Fec(format!("opus decode: {e}")))

@@ -57,7 +57,10 @@ async fn main() -> anyhow::Result<()> {
                 .map(String::as_str)
                 .unwrap_or("127.0.0.1:3479")
                 .parse()?;
-            let device_id = args.get(5).map(String::as_str).unwrap_or("aether-clone-host");
+            let device_id = args
+                .get(5)
+                .map(String::as_str)
+                .unwrap_or("aether-clone-host");
             let nat_mode = args.get(6).map(String::as_str).unwrap_or("symmetric_seq");
             let base_port: u16 = args.get(7).and_then(|s| s.parse().ok()).unwrap_or(41000);
             let delta: u16 = args.get(8).and_then(|s| s.parse().ok()).unwrap_or(4);
@@ -65,7 +68,10 @@ async fn main() -> anyhow::Result<()> {
                 .get(9)
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
-            run_clone_host(signal_url, stun1, stun2, device_id, nat_mode, base_port, delta, bind_ip).await
+            run_clone_host(
+                signal_url, stun1, stun2, device_id, nat_mode, base_port, delta, bind_ip,
+            )
+            .await
         }
         _ => {
             eprintln!("Usage:");
@@ -104,15 +110,25 @@ fn new_tuned_udp() -> anyhow::Result<Arc<UdpSocket>> {
     Ok(Arc::new(UdpSocket::from_std(std_sock)?))
 }
 
-async fn verify_echo(sock: &UdpSocket, peer: SocketAddr, session_id: u32, is_host: bool) -> anyhow::Result<()> {
+async fn verify_echo(
+    sock: &UdpSocket,
+    peer: SocketAddr,
+    session_id: u32,
+    is_host: bool,
+) -> anyhow::Result<()> {
     let mut buf = [0u8; 256];
     if is_host {
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
-            if let Ok(Ok((len, from))) = tokio::time::timeout(Duration::from_millis(500), sock.recv_from(&mut buf)).await {
+            if let Ok(Ok((len, from))) =
+                tokio::time::timeout(Duration::from_millis(500), sock.recv_from(&mut buf)).await
+            {
                 if let Ok((hdr, payload)) = PacketHeader::decode(&buf[..len]) {
                     if hdr.session_id == session_id && hdr.packet_type == PacketType::Ping {
-                        let pong = encode_packet(&PacketHeader::new(PacketType::Pong, session_id, hdr.sequence), payload);
+                        let pong = encode_packet(
+                            &PacketHeader::new(PacketType::Pong, session_id, hdr.sequence),
+                            payload,
+                        );
                         let _ = sock.send_to(&pong, from).await;
                         println!("[HOST] Echoed Ping seq={} from {from}", hdr.sequence);
                         return Ok(());
@@ -123,7 +139,10 @@ async fn verify_echo(sock: &UdpSocket, peer: SocketAddr, session_id: u32, is_hos
         anyhow::bail!("host did not receive verification Ping");
     } else {
         let deadline = Instant::now() + Duration::from_secs(3);
-        let ping = encode_packet(&PacketHeader::new(PacketType::Ping, session_id, 999), b"VERIFY");
+        let ping = encode_packet(
+            &PacketHeader::new(PacketType::Ping, session_id, 999),
+            b"VERIFY",
+        );
         let mut interval = tokio::time::interval(Duration::from_millis(200));
         loop {
             tokio::select! {
@@ -217,14 +236,21 @@ async fn run_host(signal_url: &str, stun_addr: SocketAddr, device_id: &str) -> a
                     let _ = verify_echo(&winning_sock, peer, session_id, true).await;
                 }
                 Err(e) => {
-                    println!("[HOST] PUNCH_FAIL elapsed_ms={} err={e:#}", t0.elapsed().as_millis());
+                    println!(
+                        "[HOST] PUNCH_FAIL elapsed_ms={} err={e:#}",
+                        t0.elapsed().as_millis()
+                    );
                 }
             }
         }
     }
 }
 
-async fn run_client(signal_url: &str, stun_addr: SocketAddr, target_id: &str) -> anyhow::Result<()> {
+async fn run_client(
+    signal_url: &str,
+    stun_addr: SocketAddr,
+    target_id: &str,
+) -> anyhow::Result<()> {
     let sock = new_tuned_udp()?;
     let t0 = Instant::now();
     let (mut sig, sub, _) = SignalingClient::connect_and_register(
@@ -241,7 +267,11 @@ async fn run_client(signal_url: &str, stun_addr: SocketAddr, target_id: &str) ->
     let my_profile = profile_nat(&sock, stun_addr).await;
     println!(
         "[CLIENT] Local NAT={:?} ip={:?} p1={:?} p2={:?} delta={}",
-        my_profile.nat_type, my_profile.public_ip, my_profile.port_1, my_profile.port_2, my_profile.delta
+        my_profile.nat_type,
+        my_profile.public_ip,
+        my_profile.port_1,
+        my_profile.port_2,
+        my_profile.delta
     );
     let session_id: u32 = rand::random();
     sig.send(&SignalMsg::ConnectRequest {
@@ -261,7 +291,9 @@ async fn run_client(signal_url: &str, stun_addr: SocketAddr, target_id: &str) ->
                 profile,
                 ..
             } => break (candidates, profile),
-            SignalMsg::ConnectAnswer { accepted: false, .. } => anyhow::bail!("rejected"),
+            SignalMsg::ConnectAnswer {
+                accepted: false, ..
+            } => anyhow::bail!("rejected"),
             SignalMsg::Error { message } => anyhow::bail!("{message}"),
             _ => {}
         }
@@ -298,6 +330,7 @@ async fn run_client(signal_url: &str, stun_addr: SocketAddr, target_id: &str) ->
 /// Simulates a real RFC 4787 Symmetric NAT (Address-and-Port-Dependent Mapping + Filtering)
 /// on a dedicated port/range (`symmetric_seq` with `base_port + k*delta`, or `symmetric_random`)
 /// for testing against `aether-android` or `nat_probe client`.
+#[allow(clippy::too_many_arguments)]
 async fn run_clone_host(
     signal_url: &str,
     stun1: SocketAddr,

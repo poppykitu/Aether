@@ -13,9 +13,11 @@ pub struct AetherKeypair {
 
 impl AetherKeypair {
     pub fn generate() -> Result<Self, ProtoError> {
-        let builder = Builder::new(NOISE_PARAMS.parse().map_err(|e| {
-            ProtoError::Crypto(format!("invalid noise params: {e}"))
-        })?);
+        let builder = Builder::new(
+            NOISE_PARAMS
+                .parse()
+                .map_err(|e| ProtoError::Crypto(format!("invalid noise params: {e}")))?,
+        );
         let kp = builder
             .generate_keypair()
             .map_err(|e| ProtoError::Crypto(e.to_string()))?;

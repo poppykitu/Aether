@@ -7,14 +7,17 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/d3d11_renderer.cpp");
     println!("cargo:rerun-if-changed=cpp/input_injection.cpp");
     println!("cargo:rerun-if-changed=cpp/audio_wasapi.cpp");
+    println!("cargo:rerun-if-changed=cpp/tablet_mode.cpp");
+    println!("cargo:rerun-if-changed=cpp/vmulti_client.hpp");
+    println!("cargo:rerun-if-changed=cpp/desktop_switch.hpp");
 
     #[cfg(target_os = "windows")]
     {
-        let dst = cmake::Config::new("cpp")
-            .profile("Release")
-            .build();
+        let dst = cmake::Config::new("cpp").profile("Release").build();
         println!("cargo:rustc-link-search=native={}/lib", dst.display());
         println!("cargo:rustc-link-lib=static=aether_win_native");
+        println!("cargo:rustc-link-lib=dylib=advapi32");
+        println!("cargo:rustc-link-lib=dylib=wtsapi32");
         println!("cargo:rustc-link-lib=dylib=d3d11");
         println!("cargo:rustc-link-lib=dylib=dxgi");
         println!("cargo:rustc-link-lib=dylib=ole32");

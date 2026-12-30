@@ -109,13 +109,18 @@ pub async fn default_stun_servers(primary: SocketAddr) -> Vec<SocketAddr> {
             return servers;
         }
     }
-    for host in ["stun.l.google.com:19302", "stun.cloudflare.com:3478"] {
-        if let Ok(Ok(addrs)) = tokio::time::timeout(
-            std::time::Duration::from_millis(900),
-            tokio::net::lookup_host(host),
-        )
-        .await
-        {
+    let (google_res, cf_res) = tokio::join!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            tokio::net::lookup_host("stun.l.google.com:19302"),
+        ),
+        tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            tokio::net::lookup_host("stun.cloudflare.com:3478"),
+        ),
+    );
+    for res in [google_res, cf_res] {
+        if let Ok(Ok(addrs)) = res {
             for addr in addrs {
                 if addr.is_ipv4() && addr.ip() != primary.ip() && !servers.contains(&addr) {
                     servers.push(addr);
@@ -165,7 +170,11 @@ pub async fn query_stun_multi_with_rx(
     mut ext_rx: Option<&mut tokio::sync::broadcast::Receiver<Vec<u8>>>,
 ) -> Vec<(SocketAddr, SocketAddr)> {
     let started = std::time::Instant::now();
-    tracing::info!("[STUN] Querying {} servers: {:?}", stun_servers.len(), stun_servers);
+    tracing::info!(
+        "[STUN] Querying {} servers: {:?}",
+        stun_servers.len(),
+        stun_servers
+    );
     let mut pending: Vec<(SocketAddr, [u8; 12])> = Vec::with_capacity(stun_servers.len());
     for &srv in stun_servers {
         let tx_id: [u8; 12] = rand::random();
@@ -185,7 +194,7 @@ pub async fn query_stun_multi_with_rx(
         return results;
     }
 
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1800);
+    let mut deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(900);
     let mut buf = [0u8; 512];
     while results.len() < pending.len() {
         let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -205,7 +214,10 @@ pub async fn query_stun_multi_with_rx(
         };
         if let Some(pkt) = pkt_bytes {
             for (srv, tx_id) in &pending {
-                if results.iter().any(|(s, _): &(SocketAddr, SocketAddr)| s == srv) {
+                if results
+                    .iter()
+                    .any(|(s, _): &(SocketAddr, SocketAddr)| s == srv)
+                {
                     continue;
                 }
                 if let Ok(mapped) = parse_stun_binding_response(&pkt, tx_id) {
@@ -216,6 +228,15 @@ pub async fn query_stun_multi_with_rx(
                         started.elapsed().as_millis()
                     );
                     results.push((*srv, mapped));
+                    // Once 2 servers reply (enough to classify Cone vs Symmetric + delta),
+                    // cap the remaining wait to 120ms so a slow 3rd server never stalls connect.
+                    if results.len() == 2 {
+                        let early_cap =
+                            tokio::time::Instant::now() + std::time::Duration::from_millis(120);
+                        if early_cap < deadline {
+                            deadline = early_cap;
+                        }
+                    }
                     break;
                 }
             }
@@ -239,10 +260,7 @@ pub struct IceCandidate {
     pub priority: u32,
 }
 
-pub async fn query_stun(
-    socket: &UdpSocket,
-    stun_server: SocketAddr,
-) -> anyhow::Result<SocketAddr> {
+pub async fn query_stun(socket: &UdpSocket, stun_server: SocketAddr) -> anyhow::Result<SocketAddr> {
     let tx_id: [u8; 12] = rand::random();
     let mut req = [0u8; 20];
     req[0..2].copy_from_slice(&STUN_BINDING_REQUEST.to_be_bytes());
@@ -332,12 +350,8 @@ pub fn parse_stun_binding_response(
             let xport = u16::from_be_bytes([buf[pos + 2], buf[pos + 3]]);
             let port = xport ^ ((STUN_MAGIC_COOKIE >> 16) as u16);
             if family == 0x01 {
-                let xip = u32::from_be_bytes([
-                    buf[pos + 4],
-                    buf[pos + 5],
-                    buf[pos + 6],
-                    buf[pos + 7],
-                ]);
+                let xip =
+                    u32::from_be_bytes([buf[pos + 4], buf[pos + 5], buf[pos + 6], buf[pos + 7]]);
                 let ip = std::net::Ipv4Addr::from(xip ^ STUN_MAGIC_COOKIE);
                 return Ok(SocketAddr::new(ip.into(), port));
             }

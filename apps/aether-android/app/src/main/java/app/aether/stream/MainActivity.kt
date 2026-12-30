@@ -1,333 +1,360 @@
 package app.aether.stream
 
-import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
-import android.view.Gravity
-import android.view.Window
-import android.widget.Button
-import android.widget.CheckBox
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.Spinner
-import android.widget.ArrayAdapter
-import android.widget.TextView
-import org.json.JSONArray
-import kotlin.concurrent.thread
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Laptop
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.aether.stream.data.AetherPrefs
+import app.aether.stream.data.GoogleAuthClient
+import app.aether.stream.data.VddResolution
+import app.aether.stream.ui.components.InviteCodeDialog
+import app.aether.stream.ui.screens.AuthScreen
+import app.aether.stream.ui.screens.MainShellScreen
+import app.aether.stream.ui.screens.QrScanScreen
+import app.aether.stream.ui.state.AetherViewModel
+import app.aether.stream.ui.state.AppRoute
+import app.aether.stream.ui.theme.AetherColors
+import app.aether.stream.ui.theme.AetherTheme
 
-class MainActivity : Activity() {
-    private val bgDark = Color.parseColor("#0B0E14")
-    private val cardBg = Color.parseColor("#131824")
-    private val borderCol = Color.parseColor("#232B3D")
-    private val accent = Color.parseColor("#4F8CFF")
-    private val textPrimary = Color.parseColor("#E6EDF3")
-    private val textMuted = Color.parseColor("#8B949E")
-    private val okGreen = Color.parseColor("#3FB950")
+class MainActivity : ComponentActivity() {
+    private val vm: AetherViewModel by viewModels()
 
+    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestWindowFeature(Window.FEATURE_NO_TITLE)
-        window.statusBarColor = bgDark
-        window.navigationBarColor = bgDark
-
-        val prefs = getSharedPreferences("aether_prefs", MODE_PRIVATE)
-        val hw = HardwareDecoderProbe.probe()
-
-        val rootScroll = ScrollView(this).apply {
-            setBackgroundColor(bgDark)
-            isFillViewport = true
-        }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(44, 48, 44, 48)
-        }
-        rootScroll.addView(root)
-
-        // Header
-        root.addView(TextView(this).apply {
-            text = "AETHER"
-            textSize = 26f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(accent)
-        })
-        root.addView(TextView(this).apply {
-            text = buildString {
-                append("HW Decoders: ")
-                if (hw.hasAv1) append("AV1 ✓  ")
-                if (hw.hasHevc) append("HEVC ✓  ")
-                if (hw.hasH264) append("H.264 ✓  ")
-                if (hw.supports10Bit) append("· 10-bit")
-            }
-            textSize = 13f
-            setTextColor(okGreen)
-            setPadding(0, 6, 0, 28)
-        })
-
-        // Connection Card
-        val connCard = makeCard()
-        connCard.addView(makeSectionTitle("Connect to Host PC"))
-
-        val directIpInput = makeInput(
-            "Direct LAN IP (leave empty for GCP P2P)",
-            prefs.getString("direct_ip", "") ?: ""
-        )
-        val signalInput = makeInput(
-            "GCP Signaling WS URL",
-            prefs.getString("signal_url", "ws://35.211.102.215:8443/ws") ?: ""
-        )
-        val stunInput = makeInput(
-            "STUN Server",
-            prefs.getString("stun_addr", "35.211.102.215:3478") ?: ""
-        )
-        val tokenInput = makeInput(
-            "Account Token (dev:owner or Google ID)",
-            prefs.getString("google_token", "dev:owner") ?: ""
-        )
-        val targetInput = makeInput(
-            "Target Host Device ID",
-            prefs.getString("target_id", "aether-win-host") ?: ""
-        )
-        val inviteInput = makeInput(
-            "Friend Invite Code (optional)",
-            prefs.getString("invite_code", "") ?: ""
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
 
-        connCard.addView(makeLabel("Direct LAN IP (optional — overrides GCP P2P)"))
-        connCard.addView(directIpInput)
-        connCard.addView(makeLabel("GCP Signaling URL"))
-        connCard.addView(signalInput)
-        connCard.addView(makeLabel("STUN Server"))
-        connCard.addView(stunInput)
-        connCard.addView(makeLabel("Google Account / Dev Token"))
-        connCard.addView(tokenInput)
-        connCard.addView(makeLabel("Target Host ID & Invite Code"))
-        connCard.addView(targetInput)
-        connCard.addView(inviteInput)
+        handleIncomingIntent(intent)
 
-        val devicesStatus = TextView(this).apply {
-            text = "Tap 'Discover Online Hosts' to query GCP Signaling"
-            textSize = 12f
-            setTextColor(textMuted)
-            setPadding(0, 8, 0, 12)
-        }
-        val discoverBtn = makeButton("Discover Online Hosts", Color.parseColor("#1C2333")).apply {
-            setOnClickListener {
-                devicesStatus.text = "Querying GCP Signaling..."
-                val url = signalInput.text.toString().trim()
-                val tok = tokenInput.text.toString().trim()
-                thread {
-                    val json = AetherNative.nativeDiscoverDevices(url, tok)
-                    runOnUiThread {
-                        try {
-                            val arr = JSONArray(json)
-                            if (arr.length() == 0) {
-                                devicesStatus.text = "No online Hosts found for this account."
-                            } else {
-                                val names = mutableListOf<String>()
-                                for (i in 0 until arr.length()) {
-                                    val obj = arr.getJSONObject(i)
-                                    if (obj.optBoolean("is_host", false)) {
-                                        val id = obj.getString("device_id")
-                                        names.add("$id (${obj.optString("device_name")})")
-                                        targetInput.setText(id)
+        setContent {
+            AetherTheme {
+                val state by vm.uiState.collectAsStateWithLifecycle()
+                var showInviteDialog by remember { mutableStateOf(false) }
+
+                BackHandler(enabled = state.route == AppRoute.QR_SCAN) {
+                    vm.closeQrScanner()
+                }
+
+                AnimatedContent(
+                    targetState = state.route,
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    label = "aether_route"
+                ) { route ->
+                    when (route) {
+                        AppRoute.AUTH -> {
+                            AuthScreen(
+                                isLoading = state.isClaimingQr,
+                                rememberSession = state.rememberSession,
+                                errorMessage = state.errorMessage,
+                                onToggleRememberSession = vm::setRememberSession,
+                                onGoogleSignIn = { vm.loginWithGoogle(this@MainActivity) },
+                                onScanQr = vm::openQrScanner,
+                                onQuickLogin = { vm.loginWithDevAccount() }
+                            )
+                        }
+
+                        AppRoute.QR_SCAN -> {
+                            QrScanScreen(
+                                isClaiming = state.isClaimingQr,
+                                errorMessage = state.errorMessage,
+                                onQrDetected = vm::handleQrPayload,
+                                onClose = vm::closeQrScanner
+                            )
+                        }
+
+                        AppRoute.DEVICES -> {
+                            MainShellScreen(
+                                state = state,
+                                onSelectTab = vm::selectTab,
+                                onRefresh = vm::refreshDevices,
+                                onConnectDevice = { host ->
+                                    launchStream(
+                                        targetId = host.deviceId,
+                                        hostName = host.deviceName.ifBlank { host.deviceId },
+                                        inviteCode = "",
+                                        authToken = state.authToken
+                                    )
+                                },
+                                onConnectDirectIp = { ip ->
+                                    launchStream(
+                                        targetId = "lan-$ip",
+                                        hostName = "Host LAN ($ip)",
+                                        inviteCode = "",
+                                        authToken = state.authToken,
+                                        overrideDirectIp = ip
+                                    )
+                                },
+                                onOpenQrScanner = vm::openQrScanner,
+                                onOpenInviteDialog = { showInviteDialog = true },
+                                onUpdateConfig = vm::updateStreamConfig,
+                                onRunNetworkProbe = vm::runNetworkProbe,
+                                onApplyRecommendation = vm::applyNetworkRecommendation,
+                                onToggleRememberSession = vm::setRememberSession,
+                                onSignOut = vm::signOut
+                            )
+                        }
+                    }
+                }
+
+                if (showInviteDialog) {
+                    InviteCodeDialog(
+                        onDismiss = { showInviteDialog = false },
+                        onConnectWithInvite = { hostId, inviteCode ->
+                            showInviteDialog = false
+                            launchStream(
+                                targetId = hostId,
+                                hostName = hostId,
+                                inviteCode = inviteCode,
+                                authToken = state.authToken
+                            )
+                        }
+                    )
+                }
+
+                // Zalo-style PC Login Confirmation BottomSheet
+                state.pendingLoginApproval?.let { pending ->
+                    ModalBottomSheet(
+                        onDismissRequest = {
+                            if (!state.isApprovingLogin) vm.dismissLoginApproval()
+                        },
+                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                        containerColor = ComposeColor(0xFF141720)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(ComposeColor(0x266B8AFF)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Laptop,
+                                    contentDescription = null,
+                                    tint = AetherColors.Primary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Đăng nhập trên máy tính?",
+                                    color = AetherColors.TextPrimary,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Xác nhận cho phép thiết bị dưới đây đăng nhập vào tài khoản Aether của bạn.",
+                                    color = AetherColors.TextSecondary,
+                                    fontSize = 12.5.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = AetherColors.SurfaceInset,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("Máy tính", color = AetherColors.TextMuted, fontSize = 12.sp)
+                                        Text(
+                                            text = pending.deviceName.ifBlank { pending.deviceId },
+                                            color = AetherColors.TextPrimary,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("Mã thiết bị", color = AetherColors.TextMuted, fontSize = 12.sp)
+                                        Text(
+                                            text = pending.deviceId,
+                                            color = AetherColors.TextSecondary,
+                                            fontSize = 12.sp,
+                                            fontFamily = FontFamily.Monospace
+                                        )
                                     }
                                 }
-                                devicesStatus.text = if (names.isEmpty()) {
-                                    "Connected (${arr.length()} peer(s), no Host online)."
-                                } else {
-                                    "Online Hosts: " + names.joinToString(", ")
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    onClick = vm::dismissLoginApproval,
+                                    enabled = !state.isApprovingLogin,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 50.dp),
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = AetherColors.SurfaceContainerHighest
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "Từ chối",
+                                            color = AetherColors.TextPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+
+                                Button(
+                                    onClick = vm::confirmLoginApproval,
+                                    enabled = !state.isApprovingLogin,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 50.dp),
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = AetherColors.Primary,
+                                        contentColor = AetherColors.OnPrimary
+                                    )
+                                ) {
+                                    Text(
+                                        text = if (state.isApprovingLogin) "Đang duyệt…" else "Cho phép",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
-                        } catch (e: Exception) {
-                            devicesStatus.text = "Discovery error: ${e.message}"
                         }
                     }
                 }
             }
         }
-        connCard.addView(discoverBtn)
-        connCard.addView(devicesStatus)
-        root.addView(connCard)
+    }
 
-        // Stream Settings Card
-        val cfgCard = makeCard()
-        cfgCard.addView(makeSectionTitle("Stream & Controls"))
-        val fpsOptions = arrayOf("60 FPS", "90 FPS", "120 FPS")
-        val fpsSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, fpsOptions)
-            setSelection(prefs.getInt("fps_idx", 2))
-            setBackgroundColor(Color.parseColor("#1C2333"))
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        val uri: Uri = intent?.data ?: return
+        if (GoogleAuthClient.isOAuthRedirect(uri)) {
+            vm.handleGoogleOAuthRedirect(uri)
+            return
         }
-        val codecOptions = arrayOf("Auto (HEVC -> H.264)", "HEVC (H.265)", "H.264", "AV1 (Experimental)")
-        val codecSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, codecOptions)
-            setSelection(prefs.getInt("codec_idx", 0).coerceIn(0, codecOptions.size - 1))
-            setBackgroundColor(Color.parseColor("#1C2333"))
+        val raw = uri.toString()
+        if (raw.startsWith("aether://pair", ignoreCase = true) ||
+            raw.startsWith("aether://login", ignoreCase = true)
+        ) {
+            vm.handleQrPayload(raw)
         }
-        val chkGamepad = CheckBox(this).apply {
-            text = "Show On-Screen Virtual Gamepad"
-            setTextColor(textPrimary)
-            isChecked = prefs.getBoolean("show_gamepad", true)
-        }
-        val chkHud = CheckBox(this).apply {
-            text = "Show Latency & FPS Overlay HUD"
-            setTextColor(textPrimary)
-            isChecked = prefs.getBoolean("show_hud", true)
-        }
+    }
+
+    private fun launchStream(
+        targetId: String,
+        hostName: String,
+        inviteCode: String,
+        authToken: String,
+        overrideDirectIp: String? = null
+    ) {
+        val prefs = AetherPrefs(this)
+        val cfg = prefs.loadStreamConfig()
         val dm = resources.displayMetrics
         val nativeW = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1280)
         val nativeH = minOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(720)
-        val resOptions = arrayOf(
-            "Native Phone (${nativeW}x${nativeH})",
-            "2560 x 1440 (2K 16:9)",
-            "1920 x 1080 (FHD 16:9)",
-            "1280 x 720 (HD 16:9)"
-        )
-        val resSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, resOptions)
-            setSelection(prefs.getInt("res_idx", 0).coerceIn(0, resOptions.size - 1))
-            setBackgroundColor(Color.parseColor("#1C2333"))
+        val (vddW, vddH) = when (cfg.vddResolution) {
+            VddResolution.QHD -> 2560 to 1440
+            VddResolution.FHD -> 1920 to 1080
+            VddResolution.HD -> 1280 to 720
+            VddResolution.NATIVE -> nativeW to nativeH
         }
-        val chkVdd = CheckBox(this).apply {
-            text = "Use Virtual Display (VDD)"
-            setTextColor(textPrimary)
-            isChecked = prefs.getBoolean("use_vdd", true)
-            setOnCheckedChangeListener { _, checked ->
-                resSpinner.isEnabled = checked
-                resSpinner.alpha = if (checked) 1.0f else 0.45f
-            }
+
+        val intent = Intent(this, AetherStreamActivity::class.java).apply {
+            putExtra("direct_ip", overrideDirectIp ?: cfg.directIp)
+            putExtra("signal_url", cfg.signalUrl)
+            putExtra("stun_addr", cfg.stunAddr)
+            putExtra("google_token", authToken)
+            putExtra("target_id", targetId)
+            putExtra("host_name", hostName)
+            putExtra("invite_code", inviteCode)
+            putExtra("max_fps", cfg.fps)
+            putExtra("codec_pref", cfg.codecPref.index)
+            putExtra("quality_preset", cfg.qualityPreset.key)
+            putExtra("max_bitrate_kbps", cfg.effectiveMaxBitrateKbps())
+            putExtra("stream_scale", cfg.streamScale.key)
+            putExtra("use_vdd", cfg.useVdd)
+            putExtra("vdd_width", vddW)
+            putExtra("vdd_height", vddH)
+            putExtra("show_gamepad", cfg.showGamepad)
+            putExtra("show_hud", cfg.showHud)
         }
-        resSpinner.isEnabled = chkVdd.isChecked
-        resSpinner.alpha = if (chkVdd.isChecked) 1.0f else 0.45f
-
-        cfgCard.addView(makeLabel("Target Refresh Rate"))
-        cfgCard.addView(fpsSpinner)
-        cfgCard.addView(makeLabel("Video Codec"))
-        cfgCard.addView(codecSpinner)
-        cfgCard.addView(chkVdd)
-        cfgCard.addView(makeLabel("VDD Resolution (when VDD is ON)"))
-        cfgCard.addView(resSpinner)
-        cfgCard.addView(chkGamepad)
-        cfgCard.addView(chkHud)
-        root.addView(cfgCard)
-
-        // Connect CTA
-        val connectBtn = makeButton("Connect & Stream", accent).apply {
-            setOnClickListener {
-                val fps = when (fpsSpinner.selectedItemPosition) {
-                    0 -> 60
-                    1 -> 90
-                    else -> 120
-                }
-                val (vddW, vddH) = when (resSpinner.selectedItemPosition) {
-                    1 -> 2560 to 1440
-                    2 -> 1920 to 1080
-                    3 -> 1280 to 720
-                    else -> nativeW to nativeH
-                }
-                prefs.edit()
-                    .putString("direct_ip", directIpInput.text.toString().trim())
-                    .putString("signal_url", signalInput.text.toString().trim())
-                    .putString("stun_addr", stunInput.text.toString().trim())
-                    .putString("google_token", tokenInput.text.toString().trim())
-                    .putString("target_id", targetInput.text.toString().trim())
-                    .putString("invite_code", inviteInput.text.toString().trim())
-                    .putInt("fps_idx", fpsSpinner.selectedItemPosition)
-                    .putInt("codec_idx", codecSpinner.selectedItemPosition)
-                    .putInt("res_idx", resSpinner.selectedItemPosition)
-                    .putBoolean("use_vdd", chkVdd.isChecked)
-                    .putBoolean("show_gamepad", chkGamepad.isChecked)
-                    .putBoolean("show_hud", chkHud.isChecked)
-                    .apply()
-
-                val intent = Intent(this@MainActivity, AetherStreamActivity::class.java).apply {
-                    putExtra("direct_ip", directIpInput.text.toString().trim())
-                    putExtra("signal_url", signalInput.text.toString().trim())
-                    putExtra("stun_addr", stunInput.text.toString().trim())
-                    putExtra("google_token", tokenInput.text.toString().trim())
-                    putExtra("target_id", targetInput.text.toString().trim())
-                    putExtra("invite_code", inviteInput.text.toString().trim())
-                    putExtra("max_fps", fps)
-                    putExtra("codec_pref", codecSpinner.selectedItemPosition)
-                    putExtra("use_vdd", chkVdd.isChecked)
-                    putExtra("vdd_width", vddW)
-                    putExtra("vdd_height", vddH)
-                    putExtra("show_gamepad", chkGamepad.isChecked)
-                    putExtra("show_hud", chkHud.isChecked)
-                }
-                startActivity(intent)
-            }
-        }
-        root.addView(connectBtn)
-
-        setContentView(rootScroll)
-    }
-
-    private fun makeCard(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(32, 28, 32, 28)
-        background = GradientDrawable().apply {
-            setColor(cardBg)
-            cornerRadius = 24f
-            setStroke(2, borderCol)
-        }
-        val lp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        )
-        lp.bottomMargin = 28
-        layoutParams = lp
-    }
-
-    private fun makeSectionTitle(title: String) = TextView(this).apply {
-        text = title
-        textSize = 17f
-        typeface = Typeface.DEFAULT_BOLD
-        setTextColor(textPrimary)
-        setPadding(0, 0, 0, 16)
-    }
-
-    private fun makeLabel(label: String) = TextView(this).apply {
-        text = label
-        textSize = 12f
-        setTextColor(textMuted)
-        setPadding(0, 8, 0, 4)
-    }
-
-    private fun makeInput(hintText: String, initial: String) = EditText(this).apply {
-        hint = hintText
-        setText(initial)
-        setTextColor(textPrimary)
-        setHintTextColor(textMuted)
-        textSize = 14f
-        setPadding(24, 18, 24, 18)
-        background = GradientDrawable().apply {
-            setColor(bgDark)
-            cornerRadius = 14f
-            setStroke(2, borderCol)
-        }
-        val lp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        )
-        lp.bottomMargin = 10
-        layoutParams = lp
-    }
-
-    private fun makeButton(label: String, color: Int) = Button(this).apply {
-        text = label
-        textSize = 15f
-        typeface = Typeface.DEFAULT_BOLD
-        setTextColor(Color.WHITE)
-        gravity = Gravity.CENTER
-        setPadding(24, 24, 24, 24)
-        background = GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = 18f
-        }
+        startActivity(intent)
     }
 }

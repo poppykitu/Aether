@@ -51,10 +51,7 @@ pub fn build_turn_allocate_request(tx_id: &[u8; 12]) -> Vec<u8> {
 }
 
 /// Sends a TURN Allocate probe to the configured external TURN server.
-pub async fn probe_turn_allocate(
-    socket: &UdpSocket,
-    cfg: &TurnConfig,
-) -> anyhow::Result<Vec<u8>> {
+pub async fn probe_turn_allocate(socket: &UdpSocket, cfg: &TurnConfig) -> anyhow::Result<Vec<u8>> {
     let tx_id: [u8; 12] = rand::random();
     let req = build_turn_allocate_request(&tx_id);
     socket.send_to(&req, cfg.server_addr).await?;

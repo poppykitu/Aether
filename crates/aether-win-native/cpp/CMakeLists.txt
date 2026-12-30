@@ -11,11 +11,14 @@ add_library(aether_win_native STATIC
     d3d11_renderer.cpp
     input_injection.cpp
     audio_wasapi.cpp
+    tablet_mode.cpp
 )
 
 if(WIN32)
     target_compile_definitions(aether_win_native PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_link_libraries(aether_win_native PRIVATE
+        advapi32
+        wtsapi32
         d3d11
         dxgi
         ole32

@@ -48,10 +48,7 @@ impl FecEncoder {
         combined.extend_from_slice(frame_bytes);
         combined.resize(self.data_shards * shard_size, 0);
 
-        let mut shards: Vec<Vec<u8>> = combined
-            .chunks(shard_size)
-            .map(|c| c.to_vec())
-            .collect();
+        let mut shards: Vec<Vec<u8>> = combined.chunks(shard_size).map(|c| c.to_vec()).collect();
         for _ in 0..self.parity_shards {
             shards.push(vec![0u8; shard_size]);
         }
@@ -80,10 +77,7 @@ impl FecDecoder {
         })
     }
 
-    pub fn decode_frame(
-        &self,
-        mut shards: Vec<Option<Vec<u8>>>,
-    ) -> Result<Vec<u8>, ProtoError> {
+    pub fn decode_frame(&self, mut shards: Vec<Option<Vec<u8>>>) -> Result<Vec<u8>, ProtoError> {
         if shards.len() != self.data_shards + self.parity_shards {
             return Err(ProtoError::Fec(format!(
                 "expected {} shards, got {}",
@@ -98,7 +92,8 @@ impl FecDecoder {
 
         let mut reconstructed = Vec::new();
         for shard in shards.into_iter().take(self.data_shards) {
-            let bytes = shard.ok_or_else(|| ProtoError::Fec("missing shard after reconstruct".into()))?;
+            let bytes =
+                shard.ok_or_else(|| ProtoError::Fec("missing shard after reconstruct".into()))?;
             reconstructed.extend_from_slice(&bytes);
         }
 
@@ -119,5 +114,61 @@ impl FecDecoder {
         }
 
         Ok(reconstructed[4..4 + orig_len].to_vec())
+    }
+}
+
+/// Decodes a chunk from `data_shards + parity_shards` slots, taking a zero-overhead fast path
+/// when all `data_shards` arrived intact without constructing the Reed-Solomon matrix.
+pub fn decode_fec_shards(
+    data_shards: usize,
+    parity_shards: usize,
+    shards: Vec<Option<Vec<u8>>>,
+) -> Result<Vec<u8>, ProtoError> {
+    if shards.len() != data_shards + parity_shards {
+        return Err(ProtoError::Fec(format!(
+            "expected {} shards, got {}",
+            data_shards + parity_shards,
+            shards.len()
+        )));
+    }
+
+    if shards.iter().take(data_shards).all(Option::is_some) {
+        let total_cap: usize = shards
+            .iter()
+            .take(data_shards)
+            .filter_map(|s| s.as_ref().map(Vec::len))
+            .sum();
+        let mut combined = Vec::with_capacity(total_cap);
+        for shard in shards.into_iter().take(data_shards).flatten() {
+            combined.extend_from_slice(&shard);
+        }
+        if combined.len() < 4 {
+            return Err(ProtoError::Fec("fast-path frame too short".into()));
+        }
+        let orig_len =
+            u32::from_be_bytes([combined[0], combined[1], combined[2], combined[3]]) as usize;
+        if 4 + orig_len > combined.len() {
+            return Err(ProtoError::Fec(format!(
+                "invalid original frame length {orig_len}"
+            )));
+        }
+        return Ok(combined[4..4 + orig_len].to_vec());
+    }
+
+    FecDecoder::new(data_shards, parity_shards)?.decode_frame(shards)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_path_matches_reconstruct_when_data_shards_intact() {
+        let payload = b"aether-fast-path-video-frame-bytes-1234567890";
+        let enc = FecEncoder::new(4, 2).unwrap();
+        let shards = enc.encode_frame(payload).unwrap();
+        let intact: Vec<Option<Vec<u8>>> = shards.into_iter().map(Some).collect();
+        let decoded = decode_fec_shards(4, 2, intact).unwrap();
+        assert_eq!(decoded, payload);
     }
 }

@@ -1,5 +1,8 @@
-use aether_nat::signaling_client::{DeviceRecord, SignalMsg};
-use aether_nat::stun::build_stun_binding_response;
+mod http;
+mod state;
+mod stun;
+
+use aether_nat::signaling_client::{DeviceRecord, InviteInfo, SignalMsg};
 use aether_proto::ClientPermissions;
 use axum::{
     extract::{
@@ -7,186 +10,18 @@ use axum::{
         State,
     },
     response::IntoResponse,
-    routing::get,
-    Router,
 };
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use dashmap::DashMap;
 use futures_util::{SinkExt, StreamExt};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::{
-    net::SocketAddr,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+use http::build_router;
+use state::{
+    unix_now, AppState, InviteRecord, PairRecord, PeerConn, PendingLoginRecord, PAIR_QR_TTL_SECS,
 };
-use tokio::{net::UdpSocket, sync::mpsc};
+use std::{net::SocketAddr, sync::Arc};
+use stun::run_stun_server;
+use tokio::sync::mpsc;
 use tracing::{info, warn};
 use uuid::Uuid;
-
-const PAIR_QR_TTL_SECS: u64 = 120;
-const DEVICE_TOKEN_TTL_SECS: u64 = 90 * 24 * 3600;
-
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut k = [0u8; 64];
-    if key.len() > 64 {
-        let digest = Sha256::digest(key);
-        k[..32].copy_from_slice(&digest);
-    } else {
-        k[..key.len()].copy_from_slice(key);
-    }
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for i in 0..64 {
-        ipad[i] ^= k[i];
-        opad[i] ^= k[i];
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let inner_hash = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    outer.finalize().into()
-}
-
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct InviteRecord {
-    pub invite_code: String,
-    pub host_device_id: String,
-    pub host_owner_sub: String,
-    pub permissions: ClientPermissions,
-}
-
-#[derive(Debug, Clone)]
-struct PairRecord {
-    host_device_id: String,
-    host_owner_sub: String,
-    expires_at_unix: u64,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct DeviceTokenPayload {
-    sub: String,
-    dev: String,
-    exp: u64,
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
-struct PeerConn {
-    record: DeviceRecord,
-    tx: mpsc::UnboundedSender<SignalMsg>,
-}
-
-#[derive(Clone)]
-struct AppState {
-    peers: Arc<DashMap<String, PeerConn>>,
-    invites: Arc<DashMap<String, InviteRecord>>,
-    pair_tokens: Arc<DashMap<String, PairRecord>>,
-    auth_secret: Arc<Vec<u8>>,
-    dev_mode: bool,
-    http: reqwest::Client,
-}
-
-impl AppState {
-    fn mint_device_token(&self, user_sub: &str, device_id: &str) -> String {
-        let payload = DeviceTokenPayload {
-            sub: user_sub.to_string(),
-            dev: device_id.to_string(),
-            exp: unix_now() + DEVICE_TOKEN_TTL_SECS,
-        };
-        let payload_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap_or_default());
-        let sig = hmac_sha256(&self.auth_secret, payload_b64.as_bytes());
-        let sig_b64 = URL_SAFE_NO_PAD.encode(sig);
-        format!("aether_dev:{payload_b64}.{sig_b64}")
-    }
-
-    fn verify_device_token(&self, token: &str) -> anyhow::Result<String> {
-        let rest = token
-            .strip_prefix("aether_dev:")
-            .ok_or_else(|| anyhow::anyhow!("invalid device token prefix"))?;
-        let (payload_b64, sig_b64) = rest
-            .split_once('.')
-            .ok_or_else(|| anyhow::anyhow!("malformed device token"))?;
-        let sig = URL_SAFE_NO_PAD.decode(sig_b64)?;
-        let expected = hmac_sha256(&self.auth_secret, payload_b64.as_bytes());
-        if !ct_eq(&sig, &expected) {
-            anyhow::bail!("device token signature mismatch");
-        }
-        let payload_bytes = URL_SAFE_NO_PAD.decode(payload_b64)?;
-        let payload: DeviceTokenPayload = serde_json::from_slice(&payload_bytes)?;
-        if payload.exp < unix_now() {
-            anyhow::bail!("device token expired");
-        }
-        Ok(payload.sub)
-    }
-
-    async fn verify_auth_token(&self, token: &str) -> anyhow::Result<String> {
-        if token.starts_with("aether_dev:") {
-            return self.verify_device_token(token);
-        }
-        if self.dev_mode {
-            // In dev mode, token format "dev:<sub_id>" or any string maps to a deterministic sub
-            return Ok(token.strip_prefix("dev:").unwrap_or(token).to_string());
-        }
-        #[derive(Deserialize)]
-        struct TokenInfo {
-            sub: String,
-            aud: Option<String>,
-        }
-        let resp: TokenInfo = self
-            .http
-            .get("https://oauth2.googleapis.com/tokeninfo")
-            .query(&[("id_token", token)])
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-
-        if let Ok(expected_auds) = std::env::var("GOOGLE_CLIENT_ID") {
-            let allowed: Vec<&str> = expected_auds
-                .split(',')
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .collect();
-            if !allowed.is_empty() {
-                let aud = resp.aud.as_deref().unwrap_or("");
-                if !allowed.contains(&aud) {
-                    anyhow::bail!("Google token audience mismatch");
-                }
-            }
-        }
-        Ok(resp.sub)
-    }
-
-    fn devices_for_owner(&self, owner_sub: &str) -> Vec<DeviceRecord> {
-        self.peers
-            .iter()
-            .filter(|p| p.record.owner_sub == owner_sub)
-            .map(|p| p.record.clone())
-            .collect()
-    }
-}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -194,13 +29,21 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()))
         .init();
 
-    let dev_mode = std::env::var("AETHER_DEV_MODE").as_deref() == Ok("1");
-    let http_addr: SocketAddr = std::env::var("AETHER_SIGNAL_ADDR")
-        .unwrap_or_else(|_| "0.0.0.0:8443".into())
-        .parse()?;
+    let cloud_run_port = std::env::var("PORT")
+        .ok()
+        .and_then(|p| p.trim().parse::<u16>().ok());
+    let http_addr: SocketAddr = match std::env::var("AETHER_SIGNAL_ADDR") {
+        Ok(addr) if !addr.trim().is_empty() => addr.parse()?,
+        _ => match cloud_run_port {
+            Some(port) => SocketAddr::from(([0, 0, 0, 0], port)),
+            None => "0.0.0.0:8443".parse()?,
+        },
+    };
     let stun_addr: SocketAddr = std::env::var("AETHER_STUN_ADDR")
         .unwrap_or_else(|_| "0.0.0.0:3478".into())
         .parse()?;
+    let enable_stun =
+        cloud_run_port.is_none() && std::env::var("AETHER_DISABLE_STUN").as_deref() != Ok("1");
 
     let auth_secret = match std::env::var("AETHER_AUTH_SECRET") {
         Ok(s) if !s.is_empty() => s.into_bytes(),
@@ -211,52 +54,39 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
+    let env_opt = |k: &str| {
+        std::env::var(k)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
     let state = AppState {
         peers: Arc::new(DashMap::new()),
         invites: Arc::new(DashMap::new()),
         pair_tokens: Arc::new(DashMap::new()),
+        login_tokens: Arc::new(DashMap::new()),
         auth_secret: Arc::new(auth_secret),
-        dev_mode,
+        google_client_id: env_opt("GOOGLE_CLIENT_ID"),
+        google_client_secret: env_opt("GOOGLE_CLIENT_SECRET"),
+        google_web_client_id: env_opt("GOOGLE_WEB_CLIENT_ID"),
+        google_android_client_id: env_opt("GOOGLE_ANDROID_CLIENT_ID"),
+        #[cfg(test)]
+        allow_test_dev_tokens: false,
         http: reqwest::Client::new(),
     };
 
-    // Spawn lightweight built-in STUN server on UDP :3478 (ideal for GCP e2-micro)
-    tokio::spawn(run_stun_server(stun_addr));
+    if enable_stun {
+        tokio::spawn(run_stun_server(stun_addr));
+    }
 
     let app = build_router(state);
-
-    info!("aether-signaling listening on {http_addr} (STUN on {stun_addr}, dev_mode={dev_mode})");
+    info!("aether-signaling listening on {http_addr} (stun_enabled={enable_stun}, stun={stun_addr}, dev_mode=false)");
     let listener = tokio::net::TcpListener::bind(http_addr).await?;
     axum::serve(listener, app).await?;
     Ok(())
 }
 
-fn build_router(state: AppState) -> Router {
-    Router::new()
-        .route("/health", get(|| async { "ok" }))
-        .route("/ws", get(ws_handler))
-        .with_state(state)
-}
-
-async fn run_stun_server(addr: SocketAddr) {
-    let Ok(sock) = UdpSocket::bind(addr).await else {
-        warn!("Failed to bind STUN UDP socket on {addr}");
-        return;
-    };
-    let mut buf = [0u8; 2048];
-    loop {
-        if let Ok((len, peer)) = sock.recv_from(&mut buf).await {
-            if len >= 20 && buf[0] == 0x00 && buf[1] == 0x01 {
-                let mut tx_id = [0u8; 12];
-                tx_id.copy_from_slice(&buf[8..20]);
-                let resp = build_stun_binding_response(&tx_id, peer);
-                let _ = sock.send_to(&resp, peer).await;
-            }
-        }
-    }
-}
-
-async fn ws_handler(
+pub(crate) async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
 ) -> impl IntoResponse {
@@ -264,22 +94,31 @@ async fn ws_handler(
 }
 
 async fn handle_socket(socket: WebSocket, state: AppState) {
+    static NEXT_CONN_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let conn_id = NEXT_CONN_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<SignalMsg>();
 
     let writer = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
             if let Ok(json) = serde_json::to_string(&msg) {
-                if ws_tx.send(Message::Text(json.into())).await.is_err() {
+                if ws_tx.send(Message::Text(json)).await.is_err() {
                     break;
                 }
             }
         }
     });
 
-    let mut current_device_id: Option<String> = None;
+    let current_device_id: Arc<std::sync::Mutex<Option<String>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let mut pending_login_token: Option<String> = None;
 
-    while let Some(Ok(Message::Text(text))) = ws_rx.next().await {
+    while let Some(Ok(frame)) = ws_rx.next().await {
+        let text = match frame {
+            Message::Text(t) => t,
+            Message::Close(_) => break,
+            _ => continue,
+        };
         let Ok(msg) = serde_json::from_str::<SignalMsg>(&text) else {
             let _ = tx.send(SignalMsg::Error {
                 message: "invalid JSON signal message".into(),
@@ -306,11 +145,12 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     state.peers.insert(
                         device_id.clone(),
                         PeerConn {
+                            conn_id,
                             record,
                             tx: tx.clone(),
                         },
                     );
-                    current_device_id = Some(device_id);
+                    *current_device_id.lock().unwrap() = Some(device_id);
 
                     let devices = state.devices_for_owner(&sub);
                     let _ = tx.send(SignalMsg::Registered {
@@ -324,8 +164,113 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     });
                 }
             },
+            SignalMsg::CreateLoginQr {
+                device_id,
+                device_name,
+                is_host,
+                noise_public_key_b64,
+            } => {
+                if let Some(old_token) = pending_login_token.take() {
+                    state.login_tokens.remove(&old_token);
+                }
+                let login_token = format!("login_{}", Uuid::new_v4().simple());
+                state.login_tokens.insert(
+                    login_token.clone(),
+                    PendingLoginRecord {
+                        device_id,
+                        device_name,
+                        is_host,
+                        noise_public_key_b64,
+                        expires_at_unix: unix_now() + PAIR_QR_TTL_SECS,
+                        tx: tx.clone(),
+                        conn_id,
+                        current_device_id: Arc::clone(&current_device_id),
+                    },
+                );
+                pending_login_token = Some(login_token.clone());
+                let _ = tx.send(SignalMsg::LoginQrCreated {
+                    login_token,
+                    expires_in_secs: PAIR_QR_TTL_SECS,
+                });
+            }
+            SignalMsg::ApproveLoginQr { login_token } => {
+                let caller_id = current_device_id.lock().unwrap().clone();
+                let Some(ref caller_id) = caller_id else {
+                    let _ = tx.send(SignalMsg::LoginQrResult {
+                        ok: false,
+                        device_id: String::new(),
+                        device_name: String::new(),
+                        message: "must be signed in to approve login QR".into(),
+                    });
+                    continue;
+                };
+                let Some(caller_sub) = state
+                    .peers
+                    .get(caller_id)
+                    .map(|p| p.record.owner_sub.clone())
+                else {
+                    let _ = tx.send(SignalMsg::LoginQrResult {
+                        ok: false,
+                        device_id: String::new(),
+                        device_name: String::new(),
+                        message: "approver session not found".into(),
+                    });
+                    continue;
+                };
+                let Some((_, pending)) = state.login_tokens.remove(&login_token) else {
+                    let _ = tx.send(SignalMsg::LoginQrResult {
+                        ok: false,
+                        device_id: String::new(),
+                        device_name: String::new(),
+                        message: "invalid or already used login QR token".into(),
+                    });
+                    continue;
+                };
+                if pending.expires_at_unix < unix_now() {
+                    let _ = tx.send(SignalMsg::LoginQrResult {
+                        ok: false,
+                        device_id: pending.device_id,
+                        device_name: pending.device_name,
+                        message: "login QR token expired".into(),
+                    });
+                    continue;
+                }
+
+                let device_token = state.mint_device_token(&caller_sub, &pending.device_id);
+                let record = DeviceRecord {
+                    device_id: pending.device_id.clone(),
+                    device_name: pending.device_name.clone(),
+                    owner_sub: caller_sub.clone(),
+                    is_host: pending.is_host,
+                    noise_public_key_b64: pending.noise_public_key_b64,
+                };
+                state.peers.insert(
+                    pending.device_id.clone(),
+                    PeerConn {
+                        conn_id: pending.conn_id,
+                        record,
+                        tx: pending.tx.clone(),
+                    },
+                );
+                *pending.current_device_id.lock().unwrap() = Some(pending.device_id.clone());
+
+                let devices = state.devices_for_owner(&caller_sub);
+                let _ = pending.tx.send(SignalMsg::LoginQrApproved {
+                    device_token,
+                    user_sub: caller_sub,
+                    devices: devices.clone(),
+                });
+                let _ = tx.send(SignalMsg::LoginQrResult {
+                    ok: true,
+                    device_id: pending.device_id,
+                    device_name: pending.device_name,
+                    message: "approved".into(),
+                });
+                let _ = tx.send(SignalMsg::DevicesUpdated { devices });
+            }
             SignalMsg::CreatePairQr { host_device_id } => {
-                let Some(ref caller_id) = current_device_id else {
+                let caller_id = current_device_id.lock().unwrap().clone();
+                let Some(ref caller_id) = caller_id else {
                     let _ = tx.send(SignalMsg::Error {
                         message: "must register before creating pair QR".into(),
                     });
@@ -383,11 +328,12 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 state.peers.insert(
                     device_id.clone(),
                     PeerConn {
+                        conn_id,
                         record,
                         tx: tx.clone(),
                     },
                 );
-                current_device_id = Some(device_id.clone());
+                *current_device_id.lock().unwrap() = Some(device_id.clone());
 
                 let devices = state.devices_for_owner(&pair.host_owner_sub);
                 let _ = tx.send(SignalMsg::PairClaimed {
@@ -405,7 +351,8 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 }
             }
             SignalMsg::ListDevices => {
-                let Some(ref caller_id) = current_device_id else {
+                let caller_id = current_device_id.lock().unwrap().clone();
+                let Some(ref caller_id) = caller_id else {
                     continue;
                 };
                 if let Some(caller) = state.peers.get(caller_id) {
@@ -417,18 +364,65 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 host_device_id,
                 permissions,
             } => {
-                if let Some(peer) = state.peers.get(&host_device_id) {
-                    let invite_code = Uuid::new_v4().simple().to_string()[..10].to_string();
-                    state.invites.insert(
-                        invite_code.clone(),
-                        InviteRecord {
-                            invite_code: invite_code.clone(),
-                            host_device_id,
-                            host_owner_sub: peer.record.owner_sub.clone(),
-                            permissions,
-                        },
-                    );
-                    let _ = tx.send(SignalMsg::InviteCreated { invite_code });
+                let caller_id = current_device_id.lock().unwrap().clone();
+                let caller_sub = caller_id
+                    .as_deref()
+                    .and_then(|id| state.peers.get(id).map(|p| p.record.owner_sub.clone()));
+                if let (Some(owner_sub), Some(peer)) =
+                    (caller_sub, state.peers.get(&host_device_id))
+                {
+                    if peer.record.owner_sub == owner_sub {
+                        let invite_code = Uuid::new_v4().simple().to_string()[..10].to_string();
+                        state.invites.insert(
+                            invite_code.clone(),
+                            InviteRecord {
+                                invite_code: invite_code.clone(),
+                                host_device_id,
+                                host_owner_sub: owner_sub.clone(),
+                                permissions,
+                            },
+                        );
+                        let _ = tx.send(SignalMsg::InviteCreated { invite_code });
+                        let invites = invites_for_owner(&state, &owner_sub);
+                        let _ = tx.send(SignalMsg::InvitesUpdated { invites });
+                    }
+                }
+            }
+            SignalMsg::ListInvites => {
+                let caller_id = current_device_id.lock().unwrap().clone();
+                if let Some(caller) = caller_id.as_deref().and_then(|id| state.peers.get(id)) {
+                    let invites = invites_for_owner(&state, &caller.record.owner_sub);
+                    let _ = tx.send(SignalMsg::InvitesUpdated { invites });
+                }
+            }
+            SignalMsg::RevokeInvite { invite_code } => {
+                let caller_id = current_device_id.lock().unwrap().clone();
+                if let Some(caller) = caller_id.as_deref().and_then(|id| state.peers.get(id)) {
+                    let owner_sub = caller.record.owner_sub.clone();
+                    let owned = state
+                        .invites
+                        .get(&invite_code)
+                        .is_some_and(|inv| inv.host_owner_sub == owner_sub);
+                    if owned {
+                        state.invites.remove(&invite_code);
+                    }
+                    let invites = invites_for_owner(&state, &owner_sub);
+                    let _ = tx.send(SignalMsg::InvitesUpdated { invites });
+                }
+            }
+            SignalMsg::RemoveDevice { device_id } => {
+                let caller_id = current_device_id.lock().unwrap().clone();
+                if let Some(caller) = caller_id.as_deref().and_then(|id| state.peers.get(id)) {
+                    let owner_sub = caller.record.owner_sub.clone();
+                    let owned = state
+                        .peers
+                        .get(&device_id)
+                        .is_some_and(|p| p.record.owner_sub == owner_sub);
+                    if owned {
+                        state.peers.remove(&device_id);
+                    }
+                    let devices = state.devices_for_owner(&owner_sub);
+                    let _ = tx.send(SignalMsg::DevicesUpdated { devices });
                 }
             }
             SignalMsg::ConnectRequest {
@@ -438,7 +432,8 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 candidates,
                 profile,
             } => {
-                let Some(ref caller_id) = current_device_id else {
+                let caller_id = current_device_id.lock().unwrap().clone();
+                let Some(ref caller_id) = caller_id else {
                     continue;
                 };
                 let Some(caller) = state.peers.get(caller_id) else {
@@ -477,7 +472,8 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     }
                     None => {
                         let _ = tx.send(SignalMsg::Error {
-                            message: "unauthorized: requires same Google account or valid invite".into(),
+                            message: "unauthorized: requires same Google account or valid invite"
+                                .into(),
                         });
                     }
                 }
@@ -491,8 +487,13 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 profile,
             } => {
                 if let Some(target) = state.peers.get(&target_device_id) {
+                    let from_id = current_device_id
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .unwrap_or_default();
                     let _ = target.tx.send(SignalMsg::ConnectAnswer {
-                        target_device_id: current_device_id.clone().unwrap_or_default(),
+                        target_device_id: from_id,
                         session_id,
                         accepted,
                         candidates,
@@ -505,10 +506,27 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
         }
     }
 
-    if let Some(id) = current_device_id {
-        state.peers.remove(&id);
+    if let Some(tok) = pending_login_token {
+        state.login_tokens.remove(&tok);
+    }
+    let final_device_id = current_device_id.lock().unwrap().take();
+    if let Some(id) = final_device_id {
+        state.peers.remove_if(&id, |_, p| p.conn_id == conn_id);
     }
     writer.abort();
+}
+
+fn invites_for_owner(state: &AppState, owner_sub: &str) -> Vec<InviteInfo> {
+    state
+        .invites
+        .iter()
+        .filter(|e| e.value().host_owner_sub == owner_sub)
+        .map(|e| InviteInfo {
+            invite_code: e.value().invite_code.clone(),
+            host_device_id: e.value().host_device_id.clone(),
+            permissions: e.value().permissions,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -521,8 +539,13 @@ mod tests {
             peers: Arc::new(DashMap::new()),
             invites: Arc::new(DashMap::new()),
             pair_tokens: Arc::new(DashMap::new()),
+            login_tokens: Arc::new(DashMap::new()),
             auth_secret: Arc::new(b"test-secret-key-32-bytes-long!!!".to_vec()),
-            dev_mode: true,
+            google_client_id: None,
+            google_client_secret: None,
+            google_web_client_id: None,
+            google_android_client_id: None,
+            allow_test_dev_tokens: true,
             http: reqwest::Client::new(),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -537,8 +560,10 @@ mod tests {
     where
         S: StreamExt<Item = Result<WsMsg, tokio_tungstenite::tungstenite::Error>> + Unpin,
     {
-        while let Some(Ok(WsMsg::Text(txt))) = ws.next().await {
-            return serde_json::from_str(&txt).unwrap();
+        while let Some(frame) = ws.next().await {
+            if let Ok(WsMsg::Text(txt)) = frame {
+                return serde_json::from_str(&txt).unwrap();
+            }
         }
         panic!("WebSocket closed unexpectedly");
     }
@@ -561,8 +586,7 @@ mod tests {
                     is_host: true,
                     noise_public_key_b64: "host_pub_key".into(),
                 })
-                .unwrap()
-                .into(),
+                .unwrap(),
             ))
             .await
             .unwrap();
@@ -581,8 +605,7 @@ mod tests {
                     is_host: false,
                     noise_public_key_b64: "bob_pub_key".into(),
                 })
-                .unwrap()
-                .into(),
+                .unwrap(),
             ))
             .await
             .unwrap();
@@ -601,8 +624,7 @@ mod tests {
                     candidates: vec![],
                     profile: None,
                 })
-                .unwrap()
-                .into(),
+                .unwrap(),
             ))
             .await
             .unwrap();
@@ -619,8 +641,7 @@ mod tests {
                     host_device_id: "host-pc".into(),
                     permissions: coop_perms,
                 })
-                .unwrap()
-                .into(),
+                .unwrap(),
             ))
             .await
             .unwrap();
@@ -628,6 +649,10 @@ mod tests {
             SignalMsg::InviteCreated { invite_code } => invite_code,
             other => panic!("expected InviteCreated, got {other:?}"),
         };
+        assert!(matches!(
+            recv_signal(&mut host_ws).await,
+            SignalMsg::InvitesUpdated { .. }
+        ));
 
         // 5. Friend connects using invite_code -> Host receives IncomingConnect with coop_perms
         friend_ws
@@ -639,8 +664,7 @@ mod tests {
                     candidates: vec![],
                     profile: None,
                 })
-                .unwrap()
-                .into(),
+                .unwrap(),
             ))
             .await
             .unwrap();
@@ -674,8 +698,7 @@ mod tests {
                     is_host: true,
                     noise_public_key_b64: "host_pub".into(),
                 })
-                .unwrap()
-                .into(),
+                .unwrap(),
             ))
             .await
             .unwrap();
@@ -690,8 +713,7 @@ mod tests {
                 serde_json::to_string(&SignalMsg::CreatePairQr {
                     host_device_id: "host-pc".into(),
                 })
-                .unwrap()
-                .into(),
+                .unwrap(),
             ))
             .await
             .unwrap();
@@ -710,8 +732,7 @@ mod tests {
                     device_name: "Pixel 9".into(),
                     noise_public_key_b64: "android_pub".into(),
                 })
-                .unwrap()
-                .into(),
+                .unwrap(),
             ))
             .await
             .unwrap();
@@ -746,8 +767,7 @@ mod tests {
                     device_name: "Evil".into(),
                     noise_public_key_b64: "".into(),
                 })
-                .unwrap()
-                .into(),
+                .unwrap(),
             ))
             .await
             .unwrap();
@@ -768,8 +788,7 @@ mod tests {
                     is_host: false,
                     noise_public_key_b64: "android_pub".into(),
                 })
-                .unwrap()
-                .into(),
+                .unwrap(),
             ))
             .await
             .unwrap();
@@ -779,6 +798,216 @@ mod tests {
                 assert!(devices.iter().any(|d| d.device_id == "host-pc"));
             }
             other => panic!("expected Registered, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn qr_login_zalo_style_flow() {
+        let addr = spawn_test_server().await;
+        let url = format!("ws://{addr}/ws");
+
+        // 1. Unauthenticated Windows PC opens WS and requests a login QR
+        let (mut pc_ws, _) = connect_async(&url).await.unwrap();
+        pc_ws
+            .send(WsMsg::Text(
+                serde_json::to_string(&SignalMsg::CreateLoginQr {
+                    device_id: "win-desktop-01".into(),
+                    device_name: "Gaming PC".into(),
+                    is_host: true,
+                    noise_public_key_b64: "pc_pub_key".into(),
+                })
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+        let login_token = match recv_signal(&mut pc_ws).await {
+            SignalMsg::LoginQrCreated {
+                login_token,
+                expires_in_secs,
+            } => {
+                assert!(login_token.starts_with("login_"));
+                assert!(expires_in_secs > 0);
+                login_token
+            }
+            other => panic!("expected LoginQrCreated, got {other:?}"),
+        };
+
+        // 2. Signed-in Android phone registers and approves the login QR
+        let (mut phone_ws, _) = connect_async(&url).await.unwrap();
+        phone_ws
+            .send(WsMsg::Text(
+                serde_json::to_string(&SignalMsg::Register {
+                    google_id_token: "dev:alice".into(),
+                    device_id: "pixel-9".into(),
+                    device_name: "Pixel 9".into(),
+                    is_host: false,
+                    noise_public_key_b64: "phone_pub_key".into(),
+                })
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+        assert!(matches!(
+            recv_signal(&mut phone_ws).await,
+            SignalMsg::Registered { user_sub, .. } if user_sub == "alice"
+        ));
+
+        phone_ws
+            .send(WsMsg::Text(
+                serde_json::to_string(&SignalMsg::ApproveLoginQr {
+                    login_token: login_token.clone(),
+                })
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+
+        // Phone gets confirmation
+        match recv_signal(&mut phone_ws).await {
+            SignalMsg::LoginQrResult {
+                ok,
+                device_id,
+                device_name,
+                ..
+            } => {
+                assert!(ok);
+                assert_eq!(device_id, "win-desktop-01");
+                assert_eq!(device_name, "Gaming PC");
+            }
+            other => panic!("expected LoginQrResult, got {other:?}"),
+        }
+
+        // 3. Waiting Windows PC automatically receives LoginQrApproved with HMAC device_token
+        let device_token = match recv_signal(&mut pc_ws).await {
+            SignalMsg::LoginQrApproved {
+                device_token,
+                user_sub,
+                devices,
+            } => {
+                assert_eq!(user_sub, "alice");
+                assert!(device_token.starts_with("aether_dev:"));
+                assert!(devices.iter().any(|d| d.device_id == "win-desktop-01"));
+                device_token
+            }
+            other => panic!("expected LoginQrApproved, got {other:?}"),
+        };
+
+        // 4. Reusing the same login token fails
+        phone_ws
+            .send(WsMsg::Text(
+                serde_json::to_string(&SignalMsg::ApproveLoginQr { login_token }).unwrap(),
+            ))
+            .await
+            .unwrap();
+        let next = recv_signal(&mut phone_ws).await;
+        let reuse_res = match next {
+            SignalMsg::DevicesUpdated { .. } => recv_signal(&mut phone_ws).await,
+            other => other,
+        };
+        assert!(matches!(
+            reuse_res,
+            SignalMsg::LoginQrResult { ok: false, .. }
+        ));
+
+        // 5. PC can reconnect later using the issued persistent device_token
+        drop(pc_ws);
+        let (mut pc_ws2, _) = connect_async(&url).await.unwrap();
+        pc_ws2
+            .send(WsMsg::Text(
+                serde_json::to_string(&SignalMsg::Register {
+                    google_id_token: device_token,
+                    device_id: "win-desktop-01".into(),
+                    device_name: "Gaming PC".into(),
+                    is_host: true,
+                    noise_public_key_b64: "pc_pub_key".into(),
+                })
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+        assert!(matches!(
+            recv_signal(&mut pc_ws2).await,
+            SignalMsg::Registered { user_sub, .. } if user_sub == "alice"
+        ));
+    }
+
+    #[tokio::test]
+    async fn rejects_dev_token_when_dev_mode_disabled() {
+        let state = AppState {
+            peers: Arc::new(DashMap::new()),
+            invites: Arc::new(DashMap::new()),
+            pair_tokens: Arc::new(DashMap::new()),
+            login_tokens: Arc::new(DashMap::new()),
+            auth_secret: Arc::new(b"test-secret-key-32-bytes-long!!!".to_vec()),
+            google_client_id: None,
+            google_client_secret: None,
+            google_web_client_id: None,
+            google_android_client_id: None,
+            allow_test_dev_tokens: false,
+            http: reqwest::Client::new(),
+        };
+        let err = state.verify_auth_token("dev:alice").await.unwrap_err();
+        assert!(err.to_string().contains("disabled"));
+    }
+
+    #[tokio::test]
+    async fn create_list_and_revoke_invite() {
+        let addr = spawn_test_server().await;
+        let url = format!("ws://{addr}/ws");
+        let (mut host_ws, _) = connect_async(&url).await.unwrap();
+
+        host_ws
+            .send(WsMsg::Text(
+                serde_json::to_string(&SignalMsg::Register {
+                    google_id_token: "dev:alice".into(),
+                    device_id: "host-1".into(),
+                    device_name: "Alice PC".into(),
+                    is_host: true,
+                    noise_public_key_b64: "pub1".into(),
+                })
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+        assert!(matches!(
+            recv_signal(&mut host_ws).await,
+            SignalMsg::Registered { .. }
+        ));
+
+        host_ws
+            .send(WsMsg::Text(
+                serde_json::to_string(&SignalMsg::CreateInvite {
+                    host_device_id: "host-1".into(),
+                    permissions: ClientPermissions::VIEW_STREAM,
+                })
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+
+        let code = match recv_signal(&mut host_ws).await {
+            SignalMsg::InviteCreated { invite_code } => invite_code,
+            other => panic!("expected InviteCreated, got {other:?}"),
+        };
+        match recv_signal(&mut host_ws).await {
+            SignalMsg::InvitesUpdated { invites } => {
+                assert_eq!(invites.len(), 1);
+                assert_eq!(invites[0].invite_code, code);
+            }
+            other => panic!("expected InvitesUpdated, got {other:?}"),
+        }
+
+        host_ws
+            .send(WsMsg::Text(
+                serde_json::to_string(&SignalMsg::RevokeInvite { invite_code: code }).unwrap(),
+            ))
+            .await
+            .unwrap();
+        match recv_signal(&mut host_ws).await {
+            SignalMsg::InvitesUpdated { invites } => {
+                assert!(invites.is_empty());
+            }
+            other => panic!("expected InvitesUpdated after revoke, got {other:?}"),
         }
     }
 }

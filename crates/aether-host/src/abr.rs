@@ -26,8 +26,8 @@ impl AbrController {
         let prev = self.current_kbps;
         if fb.loss_rate_ppm >= 20_000 || fb.jitter_us > 20_000 {
             // Multiplicative decrease (30% cut) on congestion/packet loss
-            self.current_kbps = ((self.current_kbps as u64 * 70) / 100)
-                .max(self.min_kbps as u64) as u32;
+            self.current_kbps =
+                ((self.current_kbps as u64 * 70) / 100).max(self.min_kbps as u64) as u32;
         } else if fb.loss_rate_ppm <= 2_000 && fb.rtt_us < 60_000 && fb.jitter_us < 10_000 {
             // Conservative additive increase (+5% or +500 kbps) when link is clean
             let step = (self.current_kbps / 20).max(500);

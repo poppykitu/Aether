@@ -1,6 +1,6 @@
 #include "aether_native.h"
 #include "nvEncodeAPI.h"
-#include <d3d11.h>
+#include <d3d11_1.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mftransform.h>
@@ -34,6 +34,8 @@ struct AetherEncoderCtx {
     ComPtr<IMFTransform> encoder;
     ComPtr<IMFMediaEventGenerator> event_gen;
     UINT reset_token = 0;
+    uint32_t in_width = 0;
+    uint32_t in_height = 0;
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t fps = 60;
@@ -42,6 +44,7 @@ struct AetherEncoderCtx {
     bool is_async = false;
     bool use_nv12_conversion = false;
     bool mf_started = false;
+    bool pending_idr_header = true;
     std::vector<uint8_t> seq_header;
 
     // Direct NVIDIA NVENC SDK path (used for AV1)
@@ -74,8 +77,8 @@ static bool init_gpu_bgra_to_nv12(AetherEncoderCtx* ctx) {
 
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC content_desc{};
     content_desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
-    content_desc.InputWidth = ctx->width;
-    content_desc.InputHeight = ctx->height;
+    content_desc.InputWidth = ctx->in_width > 0 ? ctx->in_width : ctx->width;
+    content_desc.InputHeight = ctx->in_height > 0 ? ctx->in_height : ctx->height;
     content_desc.OutputWidth = ctx->width;
     content_desc.OutputHeight = ctx->height;
     content_desc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
@@ -83,6 +86,37 @@ static bool init_gpu_bgra_to_nv12(AetherEncoderCtx* ctx) {
     if (FAILED(ctx->video_dev->CreateVideoProcessorEnumerator(&content_desc, &ctx->vp_enum)) ||
         FAILED(ctx->video_dev->CreateVideoProcessor(ctx->vp_enum.Get(), 0, &ctx->vp))) {
         return false;
+    }
+
+    // Explicit source/dest rects so ID3D11VideoProcessor scales full-res Windows desktop
+    // down to encode resolution in one single GPU pass (no CPU copy, Windows DPI stays native).
+    RECT src_rect{ 0, 0, static_cast<LONG>(content_desc.InputWidth), static_cast<LONG>(content_desc.InputHeight) };
+    RECT dst_rect{ 0, 0, static_cast<LONG>(ctx->width), static_cast<LONG>(ctx->height) };
+    ctx->video_ctx->VideoProcessorSetStreamSourceRect(ctx->vp.Get(), 0, TRUE, &src_rect);
+    ctx->video_ctx->VideoProcessorSetStreamDestRect(ctx->vp.Get(), 0, TRUE, &dst_rect);
+    ctx->video_ctx->VideoProcessorSetOutputTargetRect(ctx->vp.Get(), TRUE, &dst_rect);
+
+    // Disable driver auto-processing (dynamic contrast / video enhancement) which crushes
+    // dark desktop grays to black, and lock Full-RGB (0-255) -> BT.709 Studio NV12 (16-235).
+    ctx->video_ctx->VideoProcessorSetStreamAutoProcessingMode(ctx->vp.Get(), 0, FALSE);
+    ComPtr<ID3D11VideoContext1> vc1;
+    if (SUCCEEDED(ctx->video_ctx.As(&vc1))) {
+        vc1->VideoProcessorSetStreamColorSpace1(ctx->vp.Get(), 0, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+        vc1->VideoProcessorSetOutputColorSpace1(ctx->vp.Get(), DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
+    } else {
+        D3D11_VIDEO_PROCESSOR_COLOR_SPACE in_cs{};
+        in_cs.Usage = 0;
+        in_cs.RGB_Range = 0; // Full 0-255
+        in_cs.YCbCr_Matrix = 1; // BT.709
+        in_cs.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
+        ctx->video_ctx->VideoProcessorSetStreamColorSpace(ctx->vp.Get(), 0, &in_cs);
+
+        D3D11_VIDEO_PROCESSOR_COLOR_SPACE out_cs{};
+        out_cs.Usage = 0;
+        out_cs.RGB_Range = 1; // Studio 16-235
+        out_cs.YCbCr_Matrix = 1; // BT.709
+        out_cs.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
+        ctx->video_ctx->VideoProcessorSetOutputColorSpace(ctx->vp.Get(), &out_cs);
     }
 
     D3D11_TEXTURE2D_DESC td{};
@@ -201,19 +235,21 @@ static bool try_init_nvenc_av1(AetherEncoderCtx* ctx, uint32_t bitrate_kbps) {
     st = ctx->nvenc.nvEncGetEncodePresetConfigEx(
         ctx->nvenc_encoder,
         NV_ENC_CODEC_AV1_GUID,
-        NV_ENC_PRESET_P4_GUID,
-        NV_ENC_TUNING_INFO_LOW_LATENCY,
+        NV_ENC_PRESET_P3_GUID,
+        NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
         &preset_cfg
     );
     if (st != NV_ENC_SUCCESS) {
-        std::fprintf(stderr, "[aether-host-native] nvEncGetEncodePresetConfigEx(P4/LL) failed: %d\n", st);
+        std::fprintf(stderr, "[aether-host-native] nvEncGetEncodePresetConfigEx(P3/ULL) failed: %d\n", st);
         cleanup_nvenc_fields(ctx);
         return false;
     }
 
     uint32_t safe_fps = ctx->fps > 0 ? ctx->fps : 60;
     uint32_t bps = bitrate_kbps * 1000;
-    uint32_t vbv_bytes = std::max<uint32_t>((bps / safe_fps) * 2, 65536u);
+    // vbvBufferSize / vbvInitialDelay are in BITS. Give 6 frames of headroom (min 512 kbits)
+    // so IDR keyframes & sudden motion bursts stay sharp instead of shattering into macroblocks.
+    uint32_t vbv_bits = std::max<uint32_t>((bps / safe_fps) * 6, 524288u);
 
     ctx->nvenc_config = preset_cfg.presetCfg;
     ctx->nvenc_config.version = NV_ENC_CONFIG_VER;
@@ -221,19 +257,19 @@ static bool try_init_nvenc_av1(AetherEncoderCtx* ctx, uint32_t bitrate_kbps) {
     ctx->nvenc_config.gopLength = NVENC_INFINITE_GOPLENGTH;
     ctx->nvenc_config.frameIntervalP = 1; // No B-frames
 
-    // Capped CQ-VBR: sharp quality on demand, near-zero bitrate on static frames
-    ctx->nvenc_config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_VBR;
-    ctx->nvenc_config.rcParams.targetQuality = 28;
-    ctx->nvenc_config.rcParams.averageBitRate = (bps * 7) / 10;
+    // Low-latency CBR with Spatial AQ & proper keyframe budget (fixes blocky AV1 text/UI/IDR).
+    ctx->nvenc_config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
+    ctx->nvenc_config.rcParams.targetQuality = 0;
+    ctx->nvenc_config.rcParams.averageBitRate = bps;
     ctx->nvenc_config.rcParams.maxBitRate = bps;
-    ctx->nvenc_config.rcParams.vbvBufferSize = vbv_bytes;
-    ctx->nvenc_config.rcParams.vbvInitialDelay = vbv_bytes;
+    ctx->nvenc_config.rcParams.vbvBufferSize = vbv_bits;
+    ctx->nvenc_config.rcParams.vbvInitialDelay = vbv_bits;
     ctx->nvenc_config.rcParams.enableAQ = 1;
-    ctx->nvenc_config.rcParams.aqStrength = 6;
-    ctx->nvenc_config.rcParams.multiPass = NV_ENC_TWO_PASS_QUARTER_RESOLUTION;
+    ctx->nvenc_config.rcParams.aqStrength = 8;
+    ctx->nvenc_config.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;
     ctx->nvenc_config.rcParams.zeroReorderDelay = 1;
     ctx->nvenc_config.rcParams.enableLookahead = 0;
-    ctx->nvenc_config.rcParams.lowDelayKeyFrameScale = 1;
+    ctx->nvenc_config.rcParams.lowDelayKeyFrameScale = 0;
 
     auto& av1 = ctx->nvenc_config.encodeCodecConfig.av1Config;
     av1.chromaFormatIDC = 1;
@@ -243,8 +279,8 @@ static bool try_init_nvenc_av1(AetherEncoderCtx* ctx, uint32_t bitrate_kbps) {
     av1.repeatSeqHdr = 1;
     av1.disableSeqHdr = 0;
     av1.outputAnnexBFormat = 0; // Low-Overhead Bitstream Format OBUs for MediaCodec
-    av1.maxNumRefFramesInDPB = 4;
-    av1.numFwdRefs = NV_ENC_NUM_REF_FRAMES_4;
+    av1.maxNumRefFramesInDPB = 1;
+    av1.numFwdRefs = NV_ENC_NUM_REF_FRAMES_1;
     av1.numBwdRefs = static_cast<NV_ENC_NUM_REF_FRAMES>(0);
     av1.tfLevel = static_cast<NV_ENC_TEMPORAL_FILTER_LEVEL>(0);
     av1.colorPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
@@ -255,8 +291,8 @@ static bool try_init_nvenc_av1(AetherEncoderCtx* ctx, uint32_t bitrate_kbps) {
     std::memset(&ctx->nvenc_init_params, 0, sizeof(ctx->nvenc_init_params));
     ctx->nvenc_init_params.version = NV_ENC_INITIALIZE_PARAMS_VER;
     ctx->nvenc_init_params.encodeGUID = NV_ENC_CODEC_AV1_GUID;
-    ctx->nvenc_init_params.presetGUID = NV_ENC_PRESET_P4_GUID;
-    ctx->nvenc_init_params.tuningInfo = NV_ENC_TUNING_INFO_LOW_LATENCY;
+    ctx->nvenc_init_params.presetGUID = NV_ENC_PRESET_P3_GUID;
+    ctx->nvenc_init_params.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
     ctx->nvenc_init_params.encodeWidth = ctx->width;
     ctx->nvenc_init_params.encodeHeight = ctx->height;
     ctx->nvenc_init_params.darWidth = ctx->width;
@@ -304,8 +340,8 @@ static bool try_init_nvenc_av1(AetherEncoderCtx* ctx, uint32_t bitrate_kbps) {
     ctx->nvenc_bitstream_buf = bs_buf.bitstreamBuffer;
     ctx->use_nvenc_direct = true;
 
-    std::fprintf(stderr, "[aether-host-native] NVENC SDK AV1 ready: %ux%u@%u max=%u kbps vbv=%u B (P4/LL, CQ-VBR q=28, AQ=6, DPB=4)\n",
-                 ctx->width, ctx->height, safe_fps, bitrate_kbps, vbv_bytes);
+    std::fprintf(stderr, "[aether-host-native] NVENC SDK AV1 ready: %ux%u@%u max=%u kbps vbv=%u bits (P3/ULL, AQ=8, DPB=1)\n",
+                 ctx->width, ctx->height, safe_fps, bitrate_kbps, vbv_bits);
     return true;
 }
 
@@ -350,7 +386,8 @@ static int32_t encode_nvenc_av1(
     pic.outputBitstream = ctx->nvenc_bitstream_buf;
     pic.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
     pic.inputTimeStamp = static_cast<uint64_t>(pts_100ns);
-    if (force_keyframe) {
+    if (force_keyframe || ctx->pending_idr_header) {
+        ctx->pending_idr_header = true;
         pic.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
     }
 
@@ -366,6 +403,9 @@ static int32_t encode_nvenc_av1(
             std::memcpy(out_buf, bs_lock.bitstreamBufferPtr, copy_len);
             copied = static_cast<int32_t>(copy_len);
             ctx->nvenc.nvEncUnlockBitstream(ctx->nvenc_encoder, ctx->nvenc_bitstream_buf);
+            if (copied > 0) {
+                ctx->pending_idr_header = false;
+            }
 
             static int nv_logs = 0;
             if (nv_logs++ < 5 && copied >= 8) {
@@ -406,9 +446,25 @@ AetherEncoderCtx* aether_encoder_create(
     AetherCodec codec,
     bool ten_bit
 ) {
-    if (!d3d11_device) return nullptr;
+    return aether_encoder_create_scaled(d3d11_device, width, height, width, height, fps, bitrate_kbps, codec, ten_bit);
+}
+
+AetherEncoderCtx* aether_encoder_create_scaled(
+    void* d3d11_device,
+    uint32_t in_width,
+    uint32_t in_height,
+    uint32_t width,
+    uint32_t height,
+    uint32_t fps,
+    uint32_t bitrate_kbps,
+    AetherCodec codec,
+    bool ten_bit
+) {
+    if (!d3d11_device || width == 0 || height == 0) return nullptr;
     auto* ctx = new AetherEncoderCtx();
     ctx->device = static_cast<ID3D11Device*>(d3d11_device);
+    ctx->in_width = (in_width > 0) ? in_width : width;
+    ctx->in_height = (in_height > 0) ? in_height : height;
     ctx->width = width;
     ctx->height = height;
     ctx->fps = fps;
@@ -501,6 +557,10 @@ AetherEncoderCtx* aether_encoder_create(
     MFSetAttributeRatio(out_type.Get(), MF_MT_FRAME_RATE, fps, 1);
     MFSetAttributeRatio(out_type.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
     out_type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+    out_type->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
+    out_type->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
+    out_type->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
+    out_type->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
     hr = ctx->encoder->SetOutputType(0, out_type.Get(), 0);
     if (FAILED(hr)) {
         std::fprintf(stderr, "[aether-native] SetOutputType failed: 0x%08lX\n", hr);
@@ -508,10 +568,13 @@ AetherEncoderCtx* aether_encoder_create(
         return nullptr;
     }
 
-    // Enumerate input types supported by this MFT (preferring NV12, then ARGB32)
+    // Enumerate input types supported by this MFT (preferring NV12; when scaling, skip ARGB32
+    // so ID3D11VideoProcessor always performs the GPU downscale cleanly).
+    const bool needs_scale = (ctx->in_width != ctx->width || ctx->in_height != ctx->height);
     bool input_set = false;
     GUID desired_in = ten_bit ? MFVideoFormat_P010 : MFVideoFormat_NV12;
-    for (int pass = 0; pass < 2 && !input_set; ++pass) {
+    const int max_passes = needs_scale ? 1 : 2;
+    for (int pass = 0; pass < max_passes && !input_set; ++pass) {
         GUID target_sub = (pass == 0) ? desired_in : MFVideoFormat_ARGB32;
         for (DWORD i = 0; ; ++i) {
             ComPtr<IMFMediaType> avail;
@@ -529,6 +592,13 @@ AetherEncoderCtx* aether_encoder_create(
                 MFSetAttributeRatio(avail.Get(), MF_MT_FRAME_RATE, fps, 1);
                 MFSetAttributeRatio(avail.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
                 avail->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+                avail->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
+                avail->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
+                avail->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
+                avail->SetUINT32(
+                    MF_MT_VIDEO_NOMINAL_RANGE,
+                    (sub == MFVideoFormat_ARGB32) ? MFNominalRange_0_255 : MFNominalRange_16_235
+                );
                 hr = ctx->encoder->SetInputType(0, avail.Get(), 0);
                 if (SUCCEEDED(hr)) {
                     ctx->use_nv12_conversion = (sub == MFVideoFormat_NV12 || sub == MFVideoFormat_P010);
@@ -592,6 +662,7 @@ int32_t aether_encoder_encode_d3d11(
     if (!ctx->encoder) return -1;
 
     if (force_keyframe) {
+        ctx->pending_idr_header = true;
         ComPtr<ICodecAPI> codec_api;
         if (SUCCEEDED(ctx->encoder.As(&codec_api))) {
             VARIANT v{};
@@ -691,7 +762,8 @@ int32_t aether_encoder_encode_d3d11(
     int32_t copied = -5;
     if (out_buf_mf && SUCCEEDED(out_buf_mf->Lock(&ptr, nullptr, &cur_len))) {
         DWORD hdr_len = 0;
-        if (force_keyframe && !ctx->seq_header.empty()) {
+        const bool need_seq_hdr = force_keyframe || ctx->pending_idr_header;
+        if (need_seq_hdr && !ctx->seq_header.empty()) {
             if (ctx->codec == AETHER_CODEC_AV1) {
                 // AV1 Temporal Unit must start with OBU_TEMPORAL_DELIMITER (0x12 0x00).
                 // Only insert seq_header AFTER 0x12 0x00 if not already present.
@@ -724,6 +796,9 @@ int32_t aether_encoder_encode_d3d11(
             std::memcpy(out_buf, ptr, body_copy);
             copied = static_cast<int32_t>(body_copy);
         }
+        if (copied > 0) {
+            ctx->pending_idr_header = false;
+        }
         out_buf_mf->Unlock();
         static int enc_logs = 0;
         if (enc_logs++ < 5 && copied >= 8) {
@@ -746,11 +821,11 @@ int32_t aether_encoder_set_bitrate(AetherEncoderCtx* ctx, uint32_t bitrate_kbps)
         std::lock_guard<std::mutex> lock_guard(ctx->nvenc_mtx);
         uint32_t safe_fps = ctx->fps > 0 ? ctx->fps : 60;
         uint32_t bps = bitrate_kbps * 1000;
-        uint32_t vbv_bytes = std::max<uint32_t>((bps / safe_fps) * 2, 65536u);
-        ctx->nvenc_config.rcParams.averageBitRate = (bps * 7) / 10;
+        uint32_t vbv_bits = std::max<uint32_t>((bps / safe_fps) * 6, 524288u);
+        ctx->nvenc_config.rcParams.averageBitRate = bps;
         ctx->nvenc_config.rcParams.maxBitRate = bps;
-        ctx->nvenc_config.rcParams.vbvBufferSize = vbv_bytes;
-        ctx->nvenc_config.rcParams.vbvInitialDelay = vbv_bytes;
+        ctx->nvenc_config.rcParams.vbvBufferSize = vbv_bits;
+        ctx->nvenc_config.rcParams.vbvInitialDelay = vbv_bits;
 
         NV_ENC_RECONFIGURE_PARAMS reconf{};
         reconf.version = NV_ENC_RECONFIGURE_PARAMS_VER;

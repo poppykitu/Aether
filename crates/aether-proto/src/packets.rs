@@ -39,6 +39,7 @@ pub enum PacketType {
     MicFrame = 0x21,
     InputState = 0x30,
     RumbleFeedback = 0x31,
+    CursorShape = 0x32,
     ControlReliable = 0x40,
     ControlAck = 0x41,
     Ping = 0x50,
@@ -61,6 +62,7 @@ impl TryFrom<u8> for PacketType {
             0x21 => Ok(Self::MicFrame),
             0x30 => Ok(Self::InputState),
             0x31 => Ok(Self::RumbleFeedback),
+            0x32 => Ok(Self::CursorShape),
             0x40 => Ok(Self::ControlReliable),
             0x41 => Ok(Self::ControlAck),
             0x50 => Ok(Self::Ping),
@@ -184,6 +186,13 @@ pub struct DecoderCapabilities {
     pub max_fps: u32,
     #[serde(default = "default_true")]
     pub use_vdd: bool,
+    #[serde(default)]
+    pub max_bitrate_kbps: Option<u32>,
+    /// Optional encode downscale percentage (50..=100). Windows VDD stays at full
+    /// `max_width x max_height` for crisp native DPI/layout while the GPU downscales
+    /// the encoded video stream to save bandwidth.
+    #[serde(default)]
+    pub encode_scale_pct: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -206,7 +215,8 @@ pub fn recommended_max_bitrate_kbps(codec: VideoCodec, width: u32, height: u32, 
         VideoCodec::Hevc => 10_500.0,
         VideoCodec::H264 => 14_000.0,
     };
-    let pixels_per_sec = (width.max(640) as f64) * (height.max(360) as f64) * (fps.clamp(30, 240) as f64);
+    let pixels_per_sec =
+        (width.max(640) as f64) * (height.max(360) as f64) * (fps.clamp(30, 240) as f64);
     let baseline_pps = 1920.0 * 1080.0 * 60.0;
     let scale = (pixels_per_sec / baseline_pps).powf(0.75).clamp(0.5, 4.0);
     let raw = (base_kbps * scale).round() as u32;
@@ -249,7 +259,9 @@ pub fn negotiate_stream_config(
         hdr: bit_depth == 10 && client_caps.supports_hdr,
         intra_refresh: true,
         rfi_enabled: true,
-        initial_bitrate_kbps: (max_bitrate_kbps * 45 / 100).max(2_500).min(max_bitrate_kbps),
+        initial_bitrate_kbps: (max_bitrate_kbps * 45 / 100)
+            .max(2_500)
+            .min(max_bitrate_kbps),
         max_bitrate_kbps,
     }
 }
@@ -310,14 +322,35 @@ pub struct GamepadState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum InputEvent {
-    MouseMoveRelative { dx: i32, dy: i32 },
-    MouseMoveAbsolute { x_norm: u16, y_norm: u16 },
-    MouseButton { button: u8, pressed: bool },
-    MouseWheel { delta_x: i16, delta_y: i16 },
-    KeyScancode { scancode: u16, extended: bool, pressed: bool },
+    MouseMoveRelative {
+        dx: i32,
+        dy: i32,
+    },
+    MouseMoveAbsolute {
+        x_norm: u16,
+        y_norm: u16,
+    },
+    MouseButton {
+        button: u8,
+        pressed: bool,
+    },
+    MouseWheel {
+        delta_x: i16,
+        delta_y: i16,
+    },
+    KeyScancode {
+        scancode: u16,
+        extended: bool,
+        pressed: bool,
+    },
     Gamepad(GamepadState),
     /// Windows Touch Injection (phase: 0=Down, 1=Move, 2=Up, 3=Cancel)
-    Touch { pointer_id: u32, x_norm: u16, y_norm: u16, phase: u8 },
+    Touch {
+        pointer_id: u32,
+        x_norm: u16,
+        y_norm: u16,
+        phase: u8,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -327,11 +360,26 @@ pub enum ControlMessage {
         permissions: ClientPermissions,
         active_display_id: u32,
     },
-    LaunchApp { app_id: String },
-    ClipboardText { text: String },
-    ClipboardImage { mime: String, png_bytes: Vec<u8> },
-    FileOffer { transfer_id: u64, filename: String, size_bytes: u64 },
-    FileChunk { transfer_id: u64, offset: u64, data: Vec<u8> },
+    LaunchApp {
+        app_id: String,
+    },
+    ClipboardText {
+        text: String,
+    },
+    ClipboardImage {
+        mime: String,
+        png_bytes: Vec<u8>,
+    },
+    FileOffer {
+        transfer_id: u64,
+        filename: String,
+        size_bytes: u64,
+    },
+    FileChunk {
+        transfer_id: u64,
+        offset: u64,
+        data: Vec<u8>,
+    },
     RequestKeyframe,
 }
 

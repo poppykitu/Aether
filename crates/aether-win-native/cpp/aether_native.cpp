@@ -267,14 +267,15 @@ void aether_vdd_ping(void) {
 }
 
 int32_t aether_vdd_detach(uint32_t /*display_id*/) {
-    if (g_vdd_handle != INVALID_HANDLE_VALUE && g_vdd_attached) {
+    if (g_vdd_handle == INVALID_HANDLE_VALUE) {
+        g_vdd_handle = open_sudovda_device();
+    }
+    if (g_vdd_handle != INVALID_HANDLE_VALUE) {
         SUDOVDA::VIRTUAL_DISPLAY_REMOVE_PARAMS params{ SUDOVDA::AETHER_MONITOR_GUID };
         DWORD returned = 0;
         DeviceIoControl(g_vdd_handle, IOCTL_REMOVE_VIRTUAL_DISPLAY, &params, sizeof(params), nullptr, 0, &returned, nullptr);
         g_vdd_attached = false;
         std::fprintf(stderr, "[aether-vdd] Detached SudoVDA virtual display\n");
-    }
-    if (g_vdd_handle != INVALID_HANDLE_VALUE) {
         CloseHandle(g_vdd_handle);
         g_vdd_handle = INVALID_HANDLE_VALUE;
     }
