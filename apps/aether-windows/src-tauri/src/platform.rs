@@ -170,6 +170,11 @@ pub struct MacClientLaunch {
     pub codec_pref: String,
     pub resolution: String,
     pub use_vdd: bool,
+    pub max_bitrate_kbps: Option<u32>,
+    pub render_scale: String,
+    pub show_hud: bool,
+    pub audio_muted: bool,
+    pub output_index: u32,
     pub window_title: String,
 }
 
@@ -240,6 +245,17 @@ pub fn spawn_client_process(
         .env("AETHER_CODEC", &launch.codec_pref)
         .env("AETHER_RESOLUTION", &launch.resolution)
         .env("AETHER_USE_VDD", if launch.use_vdd { "1" } else { "0" })
+        .env(
+            "AETHER_MAX_BITRATE_KBPS",
+            launch.max_bitrate_kbps.unwrap_or(0).to_string(),
+        )
+        .env("AETHER_RENDER_SCALE", &launch.render_scale)
+        .env("AETHER_SHOW_HUD", if launch.show_hud { "1" } else { "0" })
+        .env(
+            "AETHER_AUDIO_MUTED",
+            if launch.audio_muted { "1" } else { "0" },
+        )
+        .env("AETHER_OUTPUT_INDEX", launch.output_index.to_string())
         .env("AETHER_WINDOW_TITLE", &launch.window_title)
         .env("RUST_LOG", "info");
     if let Some(code) = launch.invite_code.filter(|s| !s.trim().is_empty()) {

@@ -1,5 +1,7 @@
 pub mod config;
 #[cfg(target_os = "macos")]
+mod mac_menu_prefs;
+#[cfg(target_os = "macos")]
 pub mod mac_runner;
 #[cfg(target_os = "macos")]
 mod mac_settings;

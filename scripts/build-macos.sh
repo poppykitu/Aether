@@ -6,6 +6,9 @@ APP_DIR="$ROOT_DIR/apps/aether-windows"
 TAURI_DIR="$APP_DIR/src-tauri"
 export PATH="$HOME/.cargo/bin:$PATH"
 
+VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$ROOT_DIR/Cargo.toml" | head -n 1)"
+VERSION="${VERSION:-0.1.0}"
+echo "==> Building Aether macOS v${VERSION}..."
 echo "==> [1/4] Building aether-client (release)..."
 cargo build --release -p aether-client
 
@@ -27,7 +30,7 @@ codesign --force --deep --sign - "$BUNDLE_APP"
 echo "==> [4/4] Creating Aether.dmg..."
 DMG_DIR="$ROOT_DIR/target/release/bundle/dmg"
 mkdir -p "$DMG_DIR"
-DMG_PATH="$DMG_DIR/Aether_0.1.0_aarch64.dmg"
+DMG_PATH="$DMG_DIR/Aether_${VERSION}_aarch64.dmg"
 STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 cp -R "$BUNDLE_APP" "$STAGE_DIR/Aether.app"

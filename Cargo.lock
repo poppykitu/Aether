@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "aether-android-jni"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aether-client-core",
  "aether-nat",
@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "aether-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aether-client-core",
  "aether-mac-native",
@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "aether-client-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aether-nat",
  "aether-proto",
@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "aether-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aether-nat",
  "aether-proto",
@@ -114,14 +114,14 @@ dependencies = [
 
 [[package]]
 name = "aether-mac-native"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "aether-nat"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aether-proto",
  "anyhow",
@@ -142,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "aether-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "audiopus",
  "bitflags 2.13.2",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "aether-signaling"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aether-nat",
  "aether-proto",
@@ -195,14 +195,14 @@ dependencies = [
 
 [[package]]
 name = "aether-win-native"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cmake",
 ]
 
 [[package]]
 name = "aether-windows"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aether-client",
  "aether-client-core",
