@@ -1,6 +1,6 @@
 use crate::abr::AbrController;
 use crate::permissions::PermissionGate;
-use crate::session_handshake::EstablishedSession;
+use super::session_handshake::EstablishedSession;
 use crate::win_backend::WinInputSink;
 use crate::HostInputSink;
 use aether_proto::{

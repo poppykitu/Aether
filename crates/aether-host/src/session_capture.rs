@@ -3,10 +3,7 @@ use crate::ipc::HostEventSink;
 use aether_proto::{encode_packet, HostEvent, PacketHeader, PacketType, TransportCipher};
 use aether_win_native::DxgiCapture;
 use std::net::SocketAddr;
-use std::sync::{
-    atomic::{AtomicU32, AtomicU64, Ordering},
-    Arc,
-};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 use tokio::net::UdpSocket;
 use tracing::info;

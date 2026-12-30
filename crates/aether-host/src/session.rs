@@ -1,15 +1,16 @@
 use crate::abr::AbrController;
-use crate::capture::{acquire_with_recovery, AcquireOutcome, RecoveryPolicy};
+use crate::capture::CaptureSource;
 use crate::ipc::HostEventSink;
 use crate::permissions::PermissionGate;
 use crate::win_backend::{WinInputSink, WinVirtualDisplay};
-use crate::{HostInputSink, VirtualDisplayDriver};
-use aether_nat::stun::is_stun_binding_response;
+use crate::VirtualDisplayDriver;
 use aether_proto::{
-    encode_packet, EndReason, HostConfig, HostEvent, InputEvent, OpusAudioDecoder, PacketHeader,
-    PacketType, ReliableControlChannel, Route, VideoCodec,
+    EndReason, HostConfig, HostEvent, OpusAudioDecoder, PacketHeader, PacketType,
+    ReliableControlChannel, Route, VideoCodec,
 };
-use aether_win_native::{AetherCodec, AetherDisplaySpec, AudioPlayer, InputInjector, TabletModeGuard, VideoEncoder};
+use aether_win_native::{
+    AetherCodec, AetherDisplaySpec, AudioPlayer, InputInjector, TabletModeGuard, VideoEncoder,
+};
 use std::net::SocketAddr;
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
@@ -26,10 +27,13 @@ mod session_capture;
 mod session_handshake;
 #[path = "session_media.rs"]
 mod session_media;
+#[path = "session_rx.rs"]
+mod session_rx;
 
 use session_capture::{send_cursor_shape_chunks, DxgiCaptureSource, SessionStats};
 pub use session_handshake::{perform_host_handshake, EstablishedSession, HandshakeOutcome};
 use session_media::{handle_client_packet, spawn_audio_task, spawn_video_tx_task, MAX_CHUNK_PAYLOAD};
+use session_rx::{acquire_frame_step, spawn_rx_task};
 
 #[allow(clippy::too_many_arguments)]
 pub async fn run_session(
@@ -213,13 +217,11 @@ pub async fn run_session(
                 &last_forced_idr, &mut abr, &mut encoder,
             ).await;
         }
-
         if start.elapsed().as_millis() as u64 - last_client_rx_ms.load(Ordering::Relaxed) >= 6_000 {
             info!("Client keepalive timeout (6s); ending session and detaching VDD");
             end_reason = EndReason::Timeout;
             break 'session;
         }
-
         let acq_timeout_ms = (frame_period.as_millis() as u32 + 2).clamp(6, 18);
         let acq_t0 = Instant::now();
         let acquired = match acquire_frame_step(
@@ -227,45 +229,26 @@ pub async fn run_session(
             &mut force_idr_pending, last_encoded_instant, acq_timeout_ms,
         ).await {
             Ok(opt) => opt,
-            Err(e) => {
-                warn!("DXGI capture unrecoverable after retries ({e}), ending stream");
-                end_reason = EndReason::CaptureError;
-                break 'session;
-            }
+            Err(e) => { warn!("DXGI capture unrecoverable after retries ({e}), ending stream"); end_reason = EndReason::CaptureError; break 'session; }
         };
-
         if let Some((dev, tex, w, h)) = acquired {
             if let Some((cw, ch, hx, hy, rgba)) = capture.take_cursor_shape(&mut last_cursor_gen) {
                 send_cursor_shape_chunks(&sock, &sess.cipher, sess.session_id, sess.peer, &pkt_seq, (last_cursor_gen & 0xFFFF_FFFF) as u32, cw, ch, hx, hy, &rgba).await;
             }
             let acq_elapsed_us = acq_t0.elapsed().as_micros();
             stats.acq_us += acq_elapsed_us;
-            if !stats.first_capture_logged {
-                stats.first_capture_logged = true;
-                info!("First DXGI frame captured: {w}x{h}");
-            }
-            if encoder_device_key != Some((dev as usize, w, h)) {
-                encoder = None;
-                encoder_device_key = Some((dev as usize, w, h));
-            }
+            if !stats.first_capture_logged { stats.first_capture_logged = true; info!("First DXGI frame captured: {w}x{h}"); }
+            if encoder_device_key != Some((dev as usize, w, h)) { encoder = None; encoder_device_key = Some((dev as usize, w, h)); }
             if encoder.is_none() {
                 let scale_pct = sess.client_caps.encode_scale_pct.unwrap_or(100).clamp(50, 100);
                 let enc_w = if scale_pct < 100 { ((w * scale_pct) / 100).clamp(320, w) & !1 } else { w };
                 let enc_h = if scale_pct < 100 { ((h * scale_pct) / 100).clamp(240, h) & !1 } else { h };
                 encoder = unsafe { VideoEncoder::new_scaled(dev, w, h, enc_w, enc_h, target_fps, initial_kbps, aether_codec, false) };
-                if encoder.is_none() {
-                    warn!("Failed to initialize hardware encoder for {w}x{h} -> {enc_w}x{enc_h}");
-                    capture.release_frame();
-                    end_reason = EndReason::CaptureError;
-                    break 'session;
-                }
+                if encoder.is_none() { warn!("Failed to initialize hardware encoder for {w}x{h} -> {enc_w}x{enc_h}"); capture.release_frame(); end_reason = EndReason::CaptureError; break 'session; }
                 info!("Hardware encoder initialized: capture={w}x{h} -> encode={enc_w}x{enc_h} ({scale_pct}%)@{target_fps}fps ({:?}, {initial_kbps} kbps)", sess.negotiated.codec);
             }
             let now = Instant::now();
-            if now + frame_period / 8 < next_frame_deadline && !force_idr_pending && frame_seq > 2 {
-                capture.release_frame();
-                continue;
-            }
+            if now + frame_period / 8 < next_frame_deadline && !force_idr_pending && frame_seq > 2 { capture.release_frame(); continue; }
             next_frame_deadline = if now > next_frame_deadline + frame_period { now + frame_period } else { next_frame_deadline + frame_period };
             let pts = start.elapsed().as_nanos() as i64 / 100;
             let force_idr = frame_seq <= 2 || force_idr_pending;
@@ -282,22 +265,10 @@ pub async fn run_session(
                 stats.enc_us += enc_elapsed;
                 let frame_slice = &encoded_buf[..nbytes as usize];
                 let num_chunks = frame_slice.len().div_ceil(MAX_CHUNK_PAYLOAD).clamp(1, 255);
-                if !stats.first_encoded_logged {
-                    stats.first_encoded_logged = true;
-                    let preview: String = frame_slice.iter().take(12).map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
-                    info!("First encoded frame: seq={frame_seq}, bytes={nbytes}, idr={force_idr}, chunks={num_chunks}, head=[{preview}]");
-                } else if force_idr {
-                    info!("TX IDR keyframe: seq={frame_seq}, bytes={nbytes}, chunks={num_chunks}");
-                }
-                if video_tx.try_send((frame_seq, force_idr, frame_slice.to_vec())).is_ok() {
-                    stats.frames += 1;
-                } else {
-                    force_idr_pending = true;
-                }
+                if !stats.first_encoded_logged { stats.first_encoded_logged = true; let preview: String = frame_slice.iter().take(12).map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "); info!("First encoded frame: seq={frame_seq}, bytes={nbytes}, idr={force_idr}, chunks={num_chunks}, head=[{preview}]"); } else if force_idr { info!("TX IDR keyframe: seq={frame_seq}, bytes={nbytes}, chunks={num_chunks}"); }
+                if video_tx.try_send((frame_seq, force_idr, frame_slice.to_vec())).is_ok() { stats.frames += 1; } else { force_idr_pending = true; }
                 frame_seq = frame_seq.wrapping_add(1);
-            } else {
-                stats.enc_zero += 1;
-            }
+            } else { stats.enc_zero += 1; }
         }
         if stats.timer.elapsed() >= Duration::from_secs(2) {
             vdd.ping();
@@ -313,91 +284,8 @@ pub async fn run_session(
     audio_stop.store(true, Ordering::Relaxed);
     if let Some(task) = audio_task { let _ = task.await; }
     drop(encoder);
-    if monitors_blanked {
-        let _ = vdd.set_physical_monitors_enabled(true);
-        info!("Privacy mode: physical monitors restored");
-    }
+    if monitors_blanked { let _ = vdd.set_physical_monitors_enabled(true); info!("Privacy mode: physical monitors restored"); }
     drop(vdd);
     sink(HostEvent::SessionEnded { session_id: sess.session_id, reason: end_reason });
     reconnect_pkt
-}
-
-#[allow(clippy::too_many_arguments)]
-fn spawn_rx_task(
-    rx_sock: Arc<UdpSocket>,
-    rx_stop_flag: Arc<AtomicBool>,
-    rx_stun_tx: broadcast::Sender<Vec<u8>>,
-    rx_video_proc_us: Arc<AtomicU32>,
-    rx_last_ms: Arc<AtomicU64>,
-    rx_session_id: u32,
-    start: Instant,
-    rx_tx: mpsc::Sender<(Vec<u8>, SocketAddr)>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut rbuf = vec![0u8; 65536];
-        while !rx_stop_flag.load(Ordering::Relaxed) {
-            let Ok(Ok((ilen, src_addr))) = tokio::time::timeout(Duration::from_millis(50), rx_sock.recv_from(&mut rbuf)).await else { continue; };
-            if is_stun_binding_response(&rbuf[..ilen]) {
-                let _ = rx_stun_tx.send(rbuf[..ilen].to_vec());
-                continue;
-            }
-            if let Ok((ihdr, _)) = PacketHeader::decode(&rbuf[..ilen]) {
-                if ihdr.session_id == rx_session_id {
-                    rx_last_ms.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
-                    if ihdr.packet_type == PacketType::Ping {
-                        let proc_us = rx_video_proc_us.load(Ordering::Relaxed);
-                        let pong = encode_packet(&PacketHeader::new(PacketType::Pong, rx_session_id, ihdr.sequence), &proc_us.to_le_bytes());
-                        let _ = rx_sock.send_to(&pong, src_addr).await;
-                        continue;
-                    }
-                }
-            }
-            let _ = rx_tx.try_send((rbuf[..ilen].to_vec(), src_addr));
-        }
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn acquire_frame_step(
-    capture: &mut DxgiCaptureSource,
-    input_sink: &WinInputSink,
-    stats: &mut SessionStats,
-    encoder: &mut Option<VideoEncoder>,
-    encoder_device_key: &mut Option<(usize, u32, u32)>,
-    force_idr_pending: &mut bool,
-    last_encoded_instant: Instant,
-    acq_timeout_ms: u32,
-) -> Result<Option<(*mut std::ffi::c_void, *mut std::ffi::c_void, u32, u32)>, String> {
-    match capture.acquire_frame(acq_timeout_ms) {
-        Ok(Some(frame)) => Ok(Some(frame)),
-        Ok(None) => {
-            stats.capture_none += 1;
-            if !stats.first_capture_logged && stats.capture_none >= 10 && stats.capture_none % 30 == 10 {
-                let _ = input_sink.inject_input(InputEvent::MouseMoveRelative { dx: 0, dy: 0 });
-            }
-            Ok(if *force_idr_pending || last_encoded_instant.elapsed() >= Duration::from_millis(200) { capture.repeat_last_frame() } else { None })
-        }
-        Err(_) => {
-            *force_idr_pending = true;
-            let rebound = capture.try_rebind();
-            if !rebound { *encoder = None; *encoder_device_key = None; }
-            let outcome = if rebound {
-                match capture.acquire_frame(acq_timeout_ms) {
-                    Ok(Some(f)) => AcquireOutcome::RecoveredFrame(f),
-                    Ok(None) => AcquireOutcome::RecoveredIdle,
-                    Err(_) => {
-                        *encoder = None; *encoder_device_key = None;
-                        acquire_with_recovery(capture, acq_timeout_ms, RecoveryPolicy::default()).await
-                    }
-                }
-            } else {
-                acquire_with_recovery(capture, acq_timeout_ms, RecoveryPolicy::default()).await
-            };
-            match outcome {
-                AcquireOutcome::Frame(f) | AcquireOutcome::RecoveredFrame(f) => Ok(Some(f)),
-                AcquireOutcome::Timeout | AcquireOutcome::RecoveredIdle => { stats.capture_none += 1; Ok(capture.repeat_last_frame()) }
-                AcquireOutcome::Fatal(e) => Err(e),
-            }
-        }
-    }
 }
