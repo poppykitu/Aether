@@ -293,12 +293,19 @@ pub struct InnerState {
 
 impl InnerState {
     pub fn from_config(cfg: PersistedConfig, config_path: Option<PathBuf>) -> Self {
+        let raw_signal = cfg.signal_url.trim();
+        let migrated_signal = if raw_signal.is_empty() || raw_signal.contains(".run.app") {
+            DEFAULT_SIGNAL_URL.to_string()
+        } else {
+            raw_signal.to_string()
+        };
+        let signal_migrated = migrated_signal != cfg.signal_url;
         let mut st = Self {
             signed_in: false,
             auth_mode: "none".to_string(),
             user_sub: None,
             user_email: cfg.saved_user_email,
-            signal_url: cfg.signal_url,
+            signal_url: migrated_signal,
             stun_url: cfg.stun_url,
             device_id: cfg.device_id,
             device_name: cfg.device_name,
@@ -340,6 +347,10 @@ impl InnerState {
             client_thread: None,
             config_path,
         };
+        if signal_migrated {
+            st.persist();
+            st.log("Đã tự động chuyển Signaling URL cũ sang máy chủ Supabase mới");
+        }
         st.log("Aether Windows (Tauri v2) khởi tạo sẵn sàng");
         st
     }
