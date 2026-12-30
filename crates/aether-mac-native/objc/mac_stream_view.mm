@@ -36,19 +36,32 @@
 - (BOOL)wantsUpdateLayer { return YES; }
 - (CALayer*)makeBackingLayer { return [CAMetalLayer layer]; }
 
-- (void)pushAbsMouse:(NSEvent*)event {
-    if (!self.ctx || self.ctx->mouse_locked.load()) return;
-    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
-    NSRect bounds = self.bounds;
-    if (bounds.size.width <= 0 || bounds.size.height <= 0) return;
-    double nx = std::clamp(pt.x / bounds.size.width, 0.0, 1.0);
-    // AppKit Y=0 is bottom; Windows Y=0 is top.
-    double ny = std::clamp(1.0 - (pt.y / bounds.size.height), 0.0, 1.0);
+- (BOOL)pushAbsMouse:(NSEvent*)event requireInside:(BOOL)requireInside {
+    if (!self.ctx || self.ctx->mouse_locked.load()) return NO;
+    NSPoint ptLogical = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSPoint ptBacking = [self convertPointToBacking:ptLogical];
+    NSRect backing = [self convertRectToBacking:self.bounds];
+    if (backing.size.width <= 0 || backing.size.height <= 0) return NO;
+    double dw = backing.size.width;
+    double dh = backing.size.height;
+    // AppKit Y=0 is bottom; Metal viewport & Windows Y=0 is top.
+    double nx = 0.0;
+    double ny = 0.0;
+    bool inside = self.ctx->metal_renderer.map_backing_point(
+        ptBacking.x,
+        dh - ptBacking.y,
+        dw,
+        dh,
+        &nx,
+        &ny
+    );
+    if (requireInside && !inside) return NO;
     AetherMacInputEvent ev{};
     ev.kind = 1;
-    ev.x = static_cast<int32_t>(nx * 65535.0);
-    ev.y = static_cast<int32_t>(ny * 65535.0);
+    ev.x = static_cast<int32_t>(std::lround(nx * 65535.0));
+    ev.y = static_cast<int32_t>(std::lround(ny * 65535.0));
     self.ctx->push_input(ev);
+    return YES;
 }
 
 - (void)pushRelMouse:(NSEvent*)event {
@@ -75,18 +88,33 @@
 
 - (void)mouseMoved:(NSEvent*)e {
     if (self.ctx && self.ctx->mouse_locked.load()) [self pushRelMouse:e];
-    else [self pushAbsMouse:e];
+    else [self pushAbsMouse:e requireInside:NO];
 }
 - (void)mouseDragged:(NSEvent*)e { [self mouseMoved:e]; }
 - (void)rightMouseDragged:(NSEvent*)e { [self mouseMoved:e]; }
 - (void)otherMouseDragged:(NSEvent*)e { [self mouseMoved:e]; }
 
-- (void)mouseDown:(NSEvent*)e { [self pushAbsMouse:e]; [self pushButton:0 pressed:YES]; }
-- (void)mouseUp:(NSEvent*)e   { [self pushAbsMouse:e]; [self pushButton:0 pressed:NO]; }
-- (void)rightMouseDown:(NSEvent*)e { [self pushAbsMouse:e]; [self pushButton:1 pressed:YES]; }
-- (void)rightMouseUp:(NSEvent*)e   { [self pushAbsMouse:e]; [self pushButton:1 pressed:NO]; }
-- (void)otherMouseDown:(NSEvent*)e { [self pushAbsMouse:e]; [self pushButton:2 pressed:YES]; }
-- (void)otherMouseUp:(NSEvent*)e   { [self pushAbsMouse:e]; [self pushButton:2 pressed:NO]; }
+- (void)mouseDown:(NSEvent*)e {
+    if ([self pushAbsMouse:e requireInside:YES]) [self pushButton:0 pressed:YES];
+}
+- (void)mouseUp:(NSEvent*)e {
+    [self pushAbsMouse:e requireInside:NO];
+    [self pushButton:0 pressed:NO];
+}
+- (void)rightMouseDown:(NSEvent*)e {
+    if ([self pushAbsMouse:e requireInside:YES]) [self pushButton:1 pressed:YES];
+}
+- (void)rightMouseUp:(NSEvent*)e {
+    [self pushAbsMouse:e requireInside:NO];
+    [self pushButton:1 pressed:NO];
+}
+- (void)otherMouseDown:(NSEvent*)e {
+    if ([self pushAbsMouse:e requireInside:YES]) [self pushButton:2 pressed:YES];
+}
+- (void)otherMouseUp:(NSEvent*)e {
+    [self pushAbsMouse:e requireInside:NO];
+    [self pushButton:2 pressed:NO];
+}
 
 - (void)scrollWheel:(NSEvent*)e {
     if (!self.ctx) return;

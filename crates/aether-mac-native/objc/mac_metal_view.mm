@@ -119,8 +119,55 @@ void AetherMacMetalView::set_drawable_size(uint32_t width, uint32_t height) {
     layer_.drawableSize = CGSizeMake(width, height);
 }
 
+static MTLViewport compute_video_viewport(
+    double dw,
+    double dh,
+    uint32_t src_w,
+    uint32_t src_h,
+    bool keep_aspect
+) {
+    MTLViewport vp{0.0, 0.0, dw, dh, 0.0, 1.0};
+    if (keep_aspect && src_w > 0 && src_h > 0 && dw > 0.0 && dh > 0.0) {
+        double src_aspect = static_cast<double>(src_w) / static_cast<double>(src_h);
+        double dst_aspect = dw / dh;
+        if (dst_aspect > src_aspect) {
+            vp.width = dh * src_aspect;
+            vp.originX = (dw - vp.width) * 0.5;
+        } else {
+            vp.height = dw / src_aspect;
+            vp.originY = (dh - vp.height) * 0.5;
+        }
+    }
+    return vp;
+}
+
 void AetherMacMetalView::set_keep_aspect(bool keep) {
-    keep_aspect_ = keep;
+    keep_aspect_.store(keep, std::memory_order_relaxed);
+}
+
+bool AetherMacMetalView::map_backing_point(
+    double bx,
+    double by,
+    double dw,
+    double dh,
+    double* out_nx,
+    double* out_ny
+) const {
+    if (!out_nx || !out_ny || dw <= 0.0 || dh <= 0.0) return false;
+    MTLViewport vp = compute_video_viewport(
+        dw,
+        dh,
+        src_w_.load(std::memory_order_relaxed),
+        src_h_.load(std::memory_order_relaxed),
+        keep_aspect_.load(std::memory_order_relaxed)
+    );
+    if (vp.width <= 0.0 || vp.height <= 0.0) return false;
+    double raw_x = (bx - vp.originX) / vp.width;
+    double raw_y = (by - vp.originY) / vp.height;
+    bool inside = (raw_x >= 0.0 && raw_x <= 1.0 && raw_y >= 0.0 && raw_y <= 1.0);
+    *out_nx = std::clamp(raw_x, 0.0, 1.0);
+    *out_ny = std::clamp(raw_y, 0.0, 1.0);
+    return inside;
 }
 
 bool AetherMacMetalView::present_pixel_buffer(CVPixelBufferRef pixel_buf) {
@@ -132,6 +179,8 @@ bool AetherMacMetalView::present_pixel_buffer(CVPixelBufferRef pixel_buf) {
     size_t uv_w = CVPixelBufferGetWidthOfPlane(pixel_buf, 1);
     size_t uv_h = CVPixelBufferGetHeightOfPlane(pixel_buf, 1);
     if (src_w == 0 || src_h == 0 || uv_w == 0 || uv_h == 0) return false;
+    src_w_.store(static_cast<uint32_t>(src_w), std::memory_order_relaxed);
+    src_h_.store(static_cast<uint32_t>(src_h), std::memory_order_relaxed);
 
     CVMetalTextureRef y_ref = nullptr;
     CVMetalTextureRef uv_ref = nullptr;
@@ -165,21 +214,16 @@ bool AetherMacMetalView::present_pixel_buffer(CVPixelBufferRef pixel_buf) {
         id<MTLCommandBuffer> cmd = [queue_ commandBuffer];
         id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
 
-        // Compute viewport: aspect-fit (default) or stretch to fill full drawable.
+        // Compute viewport using the exact same helper used by mouse hit-testing.
         double dw = static_cast<double>(drawable.texture.width);
         double dh = static_cast<double>(drawable.texture.height);
-        MTLViewport vp{0.0, 0.0, dw, dh, 0.0, 1.0};
-        if (keep_aspect_) {
-            double src_aspect = static_cast<double>(src_w) / static_cast<double>(src_h);
-            double dst_aspect = dw / std::max(dh, 1.0);
-            if (dst_aspect > src_aspect) {
-                vp.width = dh * src_aspect;
-                vp.originX = (dw - vp.width) * 0.5;
-            } else {
-                vp.height = dw / src_aspect;
-                vp.originY = (dh - vp.height) * 0.5;
-            }
-        }
+        MTLViewport vp = compute_video_viewport(
+            dw,
+            dh,
+            static_cast<uint32_t>(src_w),
+            static_cast<uint32_t>(src_h),
+            keep_aspect_.load(std::memory_order_relaxed)
+        );
         [enc setViewport:vp];
 
         OSType pf = CVPixelBufferGetPixelFormatType(pixel_buf);

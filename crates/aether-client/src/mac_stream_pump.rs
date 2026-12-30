@@ -23,6 +23,7 @@ pub(crate) struct PumpCtx<'a> {
     pub ui_tx: &'a mpsc::SyncSender<UiCommand>,
     pub base_title: &'a str,
     pub codec_label: &'a str,
+    pub supports_hot_display_switch: bool,
     pub settings: &'a mut MacLiveSettings,
     pub input_rx: &'a mut tokio::sync::mpsc::UnboundedReceiver<InputEvent>,
     pub menu_rx: &'a mut tokio::sync::mpsc::UnboundedReceiver<MenuAction>,
@@ -146,6 +147,17 @@ pub(crate) async fn handle_menu_action(
             info!("Menu Bar requested stream renegotiation");
             session.send_disconnect().await;
             Some(PumpExit::Renegotiate)
+        }
+        MenuOutcome::SwitchDisplay(target) => {
+            if ctx.supports_hot_display_switch {
+                info!("Hot-switching Host display -> {target} (keeping session warm)");
+                session.send_display_switch(target).await;
+                None
+            } else {
+                info!("Host lacks display list; falling back to renegotiation for display {target}");
+                session.send_disconnect().await;
+                Some(PumpExit::Renegotiate)
+            }
         }
         MenuOutcome::RequestIdr => {
             let fb = idr_request_feedback(

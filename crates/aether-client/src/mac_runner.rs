@@ -216,7 +216,8 @@ async fn worker_once(
             is_primary: d.is_primary,
         })
         .collect();
-    if !displays.is_empty() {
+    let supports_hot_display_switch = !displays.is_empty();
+    if supports_hot_display_switch {
         info!("Host reported {} physical display(s)", displays.len());
     }
     let _ = ui_tx.send(UiCommand::SetDisplays(displays));
@@ -231,6 +232,7 @@ async fn worker_once(
         ui_tx,
         base_title: &cfg.window_title,
         codec_label,
+        supports_hot_display_switch,
         settings,
         input_rx: &mut input_rx,
         menu_rx: &mut menu_rx,

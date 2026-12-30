@@ -23,6 +23,8 @@ use tracing::{info, warn};
 
 #[path = "session_capture.rs"]
 mod session_capture;
+#[path = "session_capture_pool.rs"]
+mod session_capture_pool;
 #[path = "session_handshake.rs"]
 mod session_handshake;
 #[path = "session_media.rs"]
@@ -31,6 +33,7 @@ mod session_media;
 mod session_rx;
 
 use session_capture::{send_cursor_shape_chunks, DxgiCaptureSource, SessionStats};
+use session_capture_pool::CapturePool;
 pub use session_handshake::{perform_host_handshake, EstablishedSession, HandshakeOutcome};
 use session_media::{handle_client_packet, spawn_audio_task, spawn_video_tx_task, MAX_CHUNK_PAYLOAD};
 use session_rx::{acquire_frame_step, spawn_rx_task};
@@ -52,83 +55,43 @@ pub async fn run_session(
     let gate = PermissionGate::new(sess.permissions);
     let input_sink = WinInputSink::new(Arc::clone(&injector));
     let vdd = WinVirtualDisplay::new();
-
-    let fallback_output_idx = sess
-        .client_caps
-        .display_index
-        .unwrap_or(cfg_snapshot.stream_settings.output_index);
+    let vdd_spec = AetherDisplaySpec {
+        width: sess.client_caps.max_width.clamp(640, 3840),
+        height: sess.client_caps.max_height.clamp(480, 2160),
+        refresh_num: sess.client_caps.max_fps.clamp(30, 240),
+        refresh_den: 1,
+        hdr: sess.client_caps.supports_hdr,
+    };
+    let fallback_output_idx = sess.client_caps.display_index.unwrap_or(cfg_snapshot.stream_settings.output_index);
     let (output_idx, vdd_attached) = if sess.client_caps.use_vdd {
-        let vdd_spec = AetherDisplaySpec {
-            width: sess.client_caps.max_width.clamp(640, 3840),
-            height: sess.client_caps.max_height.clamp(480, 2160),
-            refresh_num: sess.client_caps.max_fps.clamp(30, 240),
-            refresh_den: 1,
-            hdr: sess.client_caps.supports_hdr,
-        };
-        match vdd.attach_spec(&vdd_spec, &injector) {
-            Some(idx) => (idx, true),
-            None => (fallback_output_idx, false),
-        }
+        match vdd.attach_spec(&vdd_spec, &injector) { Some(idx) => (idx, true), None => (fallback_output_idx, false) }
     } else {
         injector.reset_display_rect();
-        info!(
-            "Client disabled VDD (use_vdd=false); using display {fallback_output_idx} (client_req={:?}, host_default={})",
-            sess.client_caps.display_index, cfg_snapshot.stream_settings.output_index
-        );
+        info!("Client disabled VDD; using display {fallback_output_idx} (req={:?}, host={})", sess.client_caps.display_index, cfg_snapshot.stream_settings.output_index);
         (fallback_output_idx, false)
     };
-
     let mut monitors_blanked = false;
-    if vdd_attached && cfg_snapshot.stream_settings.privacy_blank_monitors {
-        match vdd.set_physical_monitors_enabled(false) {
-            Ok(()) => {
-                monitors_blanked = true;
-                info!("Privacy mode enabled: physical monitors blanked while VDD is active");
-            }
-            Err(e) => warn!("Privacy mode failed to blank physical monitors: {e}"),
-        }
+    if vdd_attached && cfg_snapshot.stream_settings.privacy_blank_monitors && vdd.set_physical_monitors_enabled(false).is_ok() {
+        monitors_blanked = true;
+        info!("Privacy mode enabled: physical monitors blanked while VDD is active");
     }
-    let _tablet_mode_guard = if cfg_snapshot.stream_settings.auto_tablet_mode {
-        let guard = TabletModeGuard::acquire();
-        if guard.is_active() {
-            info!("Auto Tablet Mode enabled (registry backup saved; will restore on disconnect)");
-        }
-        Some(guard)
-    } else {
-        None
-    };
-
-    let Some(mut capture) = DxgiCaptureSource::new(output_idx) else {
-        if monitors_blanked {
-            let _ = vdd.set_physical_monitors_enabled(true);
-        }
+    let _tablet_mode_guard = cfg_snapshot.stream_settings.auto_tablet_mode.then(TabletModeGuard::acquire);
+    let Some(initial_capture) = DxgiCaptureSource::new(output_idx) else {
+        if monitors_blanked { let _ = vdd.set_physical_monitors_enabled(true); }
         warn!("DXGI Desktop Duplication unavailable (output_idx={output_idx})");
         return None;
     };
-    if !vdd_attached {
-        if let Some((l, t, r, b)) = capture.desktop_rect() {
-            injector.set_display_rect(l, t, r, b);
-            info!("Mouse absolute rect mapped to captured display {output_idx}: ({l},{t}) -> ({r},{b})");
-        }
-    }
+    let mut capture_pool = CapturePool::new(output_idx, initial_capture, vdd_attached, monitors_blanked);
+    capture_pool.sync_injector_rect(&injector);
     active_session_id.store(sess.session_id, Ordering::SeqCst);
     info!("DXGI capture initialized on output_idx={output_idx}");
-    sink(HostEvent::SessionStarted {
-        session_id: sess.session_id,
-        peer: sess.peer.to_string(),
-        route: Route::P2p,
-        codec: sess.negotiated.codec,
-    });
+    sink(HostEvent::SessionStarted { session_id: sess.session_id, peer: sess.peer.to_string(), route: Route::P2p, codec: sess.negotiated.codec });
 
     let pkt_seq = Arc::new(AtomicU32::new(1));
     let audio_stop = Arc::new(AtomicBool::new(false));
-    let audio_task = if cfg_snapshot.stream_settings.audio_enabled {
-        Some(spawn_audio_task(Arc::clone(&sock), Arc::clone(&sess.cipher), Arc::clone(&pkt_seq), Arc::clone(&audio_stop), sess.session_id, sess.peer))
-    } else {
-        info!("Host audio loopback disabled by StreamSettings");
-        None
-    };
-
+    let audio_task = cfg_snapshot.stream_settings.audio_enabled.then(|| {
+        spawn_audio_task(Arc::clone(&sock), Arc::clone(&sess.cipher), Arc::clone(&pkt_seq), Arc::clone(&audio_stop), sess.session_id, sess.peer)
+    });
     let stat_bytes_atomic = Arc::new(AtomicU64::new(0));
     let stat_net_us_atomic = Arc::new(AtomicU64::new(0));
     let latest_loss_ppm = Arc::new(AtomicU32::new(0));
@@ -163,6 +126,7 @@ pub async fn run_session(
     let last_client_rx_ms = Arc::new(AtomicU64::new(0));
     let mut last_encoded_instant = start;
     let mut last_cursor_gen = 0u64;
+    let mut pending_display_switch: Option<i32> = None;
 
     let rx_stop = Arc::new(AtomicBool::new(false));
     let (rx_tx, mut rx_rx) = mpsc::channel::<(Vec<u8>, SocketAddr)>(64);
@@ -170,7 +134,6 @@ pub async fn run_session(
         Arc::clone(&sock), Arc::clone(&rx_stop), stun_bcast_tx.clone(),
         Arc::clone(&latest_video_proc_us), Arc::clone(&last_client_rx_ms), sess.session_id, start, rx_tx,
     );
-
     let mut abr = AbrController::new(initial_kbps, effective_min_kbps, effective_max_kbps);
     let mut ctrl_chan = ReliableControlChannel::new(Duration::from_millis(150));
     let mut mic_decoder = OpusAudioDecoder::new().ok();
@@ -196,10 +159,9 @@ pub async fn run_session(
             if ihdr.packet_type == PacketType::HandshakeInit {
                 let reject_busy = host_config.read().map(|c| c.reject_when_busy).unwrap_or(true);
                 if reject_busy && src_addr.ip() != sess.peer.ip() {
-                    warn!("Ignoring HandshakeInit from {src_addr} while busy with active session={}", sess.session_id);
+                    warn!("Ignoring HandshakeInit from {src_addr} while busy with session={}", sess.session_id);
                     continue;
                 }
-                info!("New HandshakeInit from {src_addr}; restarting session");
                 reconnect_pkt = Some((pkt, src_addr));
                 end_reason = EndReason::Preempted;
                 break 'session;
@@ -214,22 +176,32 @@ pub async fn run_session(
                 &sock, &sess, &gate, &input_sink, ihdr, ipayload, &mut mic_decoder, &mut mic_sink,
                 &mut mic_missing_warned, &mic_render_device, &mut mic_pcm, &mut ctrl_chan,
                 &latest_loss_ppm, &latest_rtt_us, &latest_video_proc_us, &mut force_idr_pending,
-                &last_forced_idr, &mut abr, &mut encoder,
+                &last_forced_idr, &mut abr, &mut encoder, &mut pending_display_switch,
             ).await;
         }
+        if let Some(target_disp) = pending_display_switch.take() {
+            if capture_pool.switch_to(target_disp, &vdd, &vdd_spec, cfg_snapshot.stream_settings.privacy_blank_monitors, &injector) {
+                force_idr_pending = true;
+                last_cursor_gen = 0;
+            }
+        }
         if start.elapsed().as_millis() as u64 - last_client_rx_ms.load(Ordering::Relaxed) >= 6_000 {
-            info!("Client keepalive timeout (6s); ending session and detaching VDD");
+            info!("Client keepalive timeout (6s); ending session");
             end_reason = EndReason::Timeout;
             break 'session;
         }
         let acq_timeout_ms = (frame_period.as_millis() as u32 + 2).clamp(6, 18);
         let acq_t0 = Instant::now();
+        let Some(capture) = capture_pool.active_mut() else {
+            end_reason = EndReason::CaptureError;
+            break 'session;
+        };
         let acquired = match acquire_frame_step(
-            &mut capture, &input_sink, &mut stats, &mut encoder, &mut encoder_device_key,
+            capture, &input_sink, &mut stats, &mut encoder, &mut encoder_device_key,
             &mut force_idr_pending, last_encoded_instant, acq_timeout_ms,
         ).await {
             Ok(opt) => opt,
-            Err(e) => { warn!("DXGI capture unrecoverable after retries ({e}), ending stream"); end_reason = EndReason::CaptureError; break 'session; }
+            Err(e) => { warn!("DXGI capture unrecoverable ({e}), ending stream"); end_reason = EndReason::CaptureError; break 'session; }
         };
         if let Some((dev, tex, w, h)) = acquired {
             if let Some((cw, ch, hx, hy, rgba)) = capture.take_cursor_shape(&mut last_cursor_gen) {
@@ -237,15 +209,15 @@ pub async fn run_session(
             }
             let acq_elapsed_us = acq_t0.elapsed().as_micros();
             stats.acq_us += acq_elapsed_us;
-            if !stats.first_capture_logged { stats.first_capture_logged = true; info!("First DXGI frame captured: {w}x{h}"); }
+            if !stats.first_capture_logged { stats.first_capture_logged = true; info!("First DXGI frame captured: {w}x{h} (output_idx={})", capture_pool.active_output_idx()); }
             if encoder_device_key != Some((dev as usize, w, h)) { encoder = None; encoder_device_key = Some((dev as usize, w, h)); }
             if encoder.is_none() {
                 let scale_pct = sess.client_caps.encode_scale_pct.unwrap_or(100).clamp(50, 100);
                 let enc_w = if scale_pct < 100 { ((w * scale_pct) / 100).clamp(320, w) & !1 } else { w };
                 let enc_h = if scale_pct < 100 { ((h * scale_pct) / 100).clamp(240, h) & !1 } else { h };
                 encoder = unsafe { VideoEncoder::new_scaled(dev, w, h, enc_w, enc_h, target_fps, initial_kbps, aether_codec, false) };
-                if encoder.is_none() { warn!("Failed to initialize hardware encoder for {w}x{h} -> {enc_w}x{enc_h}"); capture.release_frame(); end_reason = EndReason::CaptureError; break 'session; }
-                info!("Hardware encoder initialized: capture={w}x{h} -> encode={enc_w}x{enc_h} ({scale_pct}%)@{target_fps}fps ({:?}, {initial_kbps} kbps)", sess.negotiated.codec);
+                if encoder.is_none() { warn!("Failed to init encoder for {w}x{h}"); capture.release_frame(); end_reason = EndReason::CaptureError; break 'session; }
+                info!("Hardware encoder ready: {w}x{h} -> {enc_w}x{enc_h} ({scale_pct}%)@{target_fps}fps ({:?}, {initial_kbps} kbps)", sess.negotiated.codec);
             }
             let now = Instant::now();
             if now + frame_period / 8 < next_frame_deadline && !force_idr_pending && frame_seq > 2 { capture.release_frame(); continue; }
@@ -265,13 +237,14 @@ pub async fn run_session(
                 stats.enc_us += enc_elapsed;
                 let frame_slice = &encoded_buf[..nbytes as usize];
                 let num_chunks = frame_slice.len().div_ceil(MAX_CHUNK_PAYLOAD).clamp(1, 255);
-                if !stats.first_encoded_logged { stats.first_encoded_logged = true; let preview: String = frame_slice.iter().take(12).map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "); info!("First encoded frame: seq={frame_seq}, bytes={nbytes}, idr={force_idr}, chunks={num_chunks}, head=[{preview}]"); } else if force_idr { info!("TX IDR keyframe: seq={frame_seq}, bytes={nbytes}, chunks={num_chunks}"); }
+                if !stats.first_encoded_logged { stats.first_encoded_logged = true; info!("First encoded frame: seq={frame_seq}, bytes={nbytes}, idr={force_idr}, chunks={num_chunks}"); }
+                else if force_idr { info!("TX IDR keyframe: seq={frame_seq}, bytes={nbytes}, chunks={num_chunks}"); }
                 if video_tx.try_send((frame_seq, force_idr, frame_slice.to_vec())).is_ok() { stats.frames += 1; } else { force_idr_pending = true; }
                 frame_seq = frame_seq.wrapping_add(1);
             } else { stats.enc_zero += 1; }
         }
         if stats.timer.elapsed() >= Duration::from_secs(2) {
-            vdd.ping();
+            if capture_pool.is_vdd() { vdd.ping(); }
             stats.report_and_reset(sess.session_id, sess.peer, &stat_bytes_atomic, &stat_net_us_atomic, &latest_rtt_us, &latest_loss_ppm, sink);
         }
     }
@@ -284,7 +257,9 @@ pub async fn run_session(
     audio_stop.store(true, Ordering::Relaxed);
     if let Some(task) = audio_task { let _ = task.await; }
     drop(encoder);
-    if monitors_blanked { let _ = vdd.set_physical_monitors_enabled(true); info!("Privacy mode: physical monitors restored"); }
+    let blanked_now = capture_pool.monitors_blanked();
+    drop(capture_pool);
+    if blanked_now { let _ = vdd.set_physical_monitors_enabled(true); info!("Privacy mode: physical monitors restored"); }
     drop(vdd);
     sink(HostEvent::SessionEnded { session_id: sess.session_id, reason: end_reason });
     reconnect_pkt

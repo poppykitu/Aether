@@ -7,6 +7,8 @@ pub(crate) enum MenuOutcome {
     None,
     /// Requires renegotiating the stream inside the same open window.
     Renegotiate,
+    /// Instant in-session display switch (`-1` = VDD, `>= 0` = Host DXGI `output_index`).
+    SwitchDisplay(i32),
     RequestIdr,
     SendKeyCombo(i32),
     SyncClipboard,
@@ -199,7 +201,12 @@ impl MacLiveSettings {
             }
             MenuAction::ToggleVdd => {
                 self.use_vdd = !self.use_vdd;
-                MenuOutcome::Renegotiate
+                let target = if self.use_vdd {
+                    -1
+                } else {
+                    self.display_index.unwrap_or(0) as i32
+                };
+                MenuOutcome::SwitchDisplay(target)
             }
             MenuAction::SelectDisplay(val) => {
                 if val < 0 {
@@ -208,6 +215,7 @@ impl MacLiveSettings {
                     }
                     self.use_vdd = true;
                     self.display_index = None;
+                    MenuOutcome::SwitchDisplay(-1)
                 } else {
                     let target = Some(val as u32);
                     if !self.use_vdd && self.display_index == target {
@@ -215,8 +223,8 @@ impl MacLiveSettings {
                     }
                     self.use_vdd = false;
                     self.display_index = target;
+                    MenuOutcome::SwitchDisplay(val)
                 }
-                MenuOutcome::Renegotiate
             }
             MenuAction::ToggleHud => {
                 self.show_hud = !self.show_hud;
@@ -279,12 +287,12 @@ mod tests {
         assert!(!st.mouse_locked);
         assert_eq!(st.apply_action(MenuAction::SetMouseLock(None)), MenuOutcome::None);
         assert!(st.mouse_locked);
-        assert_eq!(st.apply_action(MenuAction::SelectDisplay(2)), MenuOutcome::Renegotiate);
+        assert_eq!(st.apply_action(MenuAction::SelectDisplay(2)), MenuOutcome::SwitchDisplay(2));
         assert!(!st.use_vdd);
         assert_eq!(st.display_index, Some(2));
         assert_eq!(st.apply_action(MenuAction::SelectDisplay(2)), MenuOutcome::None);
         assert_eq!(st.to_menu_state().selected_display, 2);
-        assert_eq!(st.apply_action(MenuAction::SelectDisplay(-1)), MenuOutcome::Renegotiate);
+        assert_eq!(st.apply_action(MenuAction::SelectDisplay(-1)), MenuOutcome::SwitchDisplay(-1));
         assert!(st.use_vdd);
         assert_eq!(st.to_menu_state().selected_display, -1);
     }

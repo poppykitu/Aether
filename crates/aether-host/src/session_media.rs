@@ -47,6 +47,11 @@ fn ensure_mic_sink(
     }
 }
 
+#[derive(serde::Deserialize)]
+struct DisplaySwitchCmd {
+    switch_display: i32,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_client_packet(
     sock: &UdpSocket,
@@ -68,6 +73,7 @@ pub(crate) async fn handle_client_packet(
     last_forced_idr: &Instant,
     abr: &mut AbrController,
     encoder: &mut Option<VideoEncoder>,
+    pending_display_switch: &mut Option<i32>,
 ) {
     match hdr.packet_type {
         PacketType::MicFrame if gate.allow_mic() => {
@@ -112,6 +118,11 @@ pub(crate) async fn handle_client_packet(
         }
         PacketType::Feedback => {
             if let Ok(pt) = sess.cipher.decrypt_with_nonce(hdr.sequence as u64, payload) {
+                if let Ok(cmd) = serde_json::from_slice::<DisplaySwitchCmd>(&pt) {
+                    *pending_display_switch = Some(cmd.switch_display);
+                    info!("Queued instant in-session display switch -> {}", cmd.switch_display);
+                    return;
+                }
                 if let Ok(fb) = serde_json::from_slice::<FeedbackPacket>(&pt) {
                     latest_loss_ppm.store(fb.loss_rate_ppm, Ordering::Relaxed);
                     latest_rtt_us.store(fb.rtt_us, Ordering::Relaxed);
