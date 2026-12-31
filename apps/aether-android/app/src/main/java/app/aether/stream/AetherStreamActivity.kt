@@ -128,6 +128,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.aether.stream.data.AetherPrefs
 import app.aether.stream.data.CodecPref
+import app.aether.stream.data.HostDisplayInfo
 import app.aether.stream.data.QualityPreset
 import app.aether.stream.data.StreamConfig
 import app.aether.stream.data.StreamScale
@@ -236,6 +237,10 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
     private var applyingSettingsLabel by mutableStateOf("")
     private var streamConfigState by mutableStateOf(StreamConfig())
     private var pendingStreamConfig by mutableStateOf<StreamConfig?>(null)
+    private var hostDisplaysState by mutableStateOf<List<HostDisplayInfo>>(emptyList())
+    private var activeDisplayIndexState by mutableIntStateOf(-1)
+    private var hostVddAttachedState by mutableStateOf(false)
+    private var hostMonitorsBlankedState by mutableStateOf(false)
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var activeNetworkTag: String? = null
@@ -472,6 +477,7 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
             prev.vddScalePct != next.vddScalePct ||
             prev.vddResolution != next.vddResolution ||
             prev.useVdd != next.useVdd ||
+            prev.targetDisplayIndex != next.targetDisplayIndex ||
             prev.privacyBlankMonitors != next.privacyBlankMonitors ||
             prev.qualityPreset != next.qualityPreset ||
             prev.customBitrateMbps != next.customBitrateMbps
@@ -1190,19 +1196,21 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
             val previewEncW = ((previewVddW * previewEncPct) / 100).coerceIn(320, previewVddW) and 1.inv()
             val previewEncH = ((previewVddH * previewEncPct) / 100).coerceIn(240, previewVddH) and 1.inv()
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Scale đồ họa (màn hình ảo)", color = AetherColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                Text("${previewVddW}×${previewVddH}", color = AetherColors.Primary, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+            if (cfg.useVdd) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Scale đồ họa (màn hình ảo)", color = AetherColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${previewVddW}×${previewVddH}", color = AetherColors.Primary, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+                }
+                M3ConnectedButtonGroup(
+                    options = listOf(50, 67, 75, 85, 100).map { M3ConnectedOption(it, "$it%") },
+                    selected = cfg.vddScalePct,
+                    onSelect = { pendingStreamConfig = cfg.copy(vddScalePct = it) }
+                )
             }
-            M3ConnectedButtonGroup(
-                options = listOf(50, 67, 75, 85, 100).map { M3ConnectedOption(it, "$it%") },
-                selected = cfg.vddScalePct,
-                onSelect = { pendingStreamConfig = cfg.copy(vddScalePct = it) }
-            )
 
             // Stream Encode Scale (GPU downscale before encoding; keeps Windows native DPI sharp)
             Row(
@@ -1239,45 +1247,182 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
                 onSelect = { pendingStreamConfig = cfg.copy(codecPref = it) }
             )
 
-            // Privacy Blank Physical Monitors (requires VDD active)
+            // Display Manager (Multi-monitor live switching + VDD + Privacy blanking)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Quản lý màn hình", color = AetherColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                Surface(
+                    onClick = { AetherNative.nativeRefreshDisplays() },
+                    shape = RoundedCornerShape(10.dp),
+                    color = ComposeColor(0xFF1A1F2C),
+                    border = BorderStroke(1.dp, ComposeColor.White.copy(alpha = 0.08f))
+                ) {
+                    Text(
+                        "Làm mới",
+                        color = AetherColors.Primary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+            }
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = ComposeColor(0xFF1A1F2C),
                 border = BorderStroke(1.dp, ComposeColor.White.copy(alpha = 0.08f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            "Tắt màn hình thật (Riêng tư)",
-                            color = if (cfg.useVdd) AetherColors.TextPrimary else AetherColors.TextSecondary,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            if (cfg.useVdd) {
-                                "Chỉ giữ màn hình ảo khi stream, tự bật lại khi ngắt kết nối."
-                            } else {
-                                "Cần bật màn hình ảo (VDD) để sử dụng."
-                            },
-                            color = AetherColors.TextSecondary,
-                            fontSize = 10.5.sp
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                "Màn hình ảo (VDD)",
+                                color = AetherColors.TextPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                if (cfg.useVdd) {
+                                    "Tạo màn hình ảo khớp tỉ lệ điện thoại."
+                                } else {
+                                    "Dùng trực tiếp màn hình vật lý của máy tính."
+                                },
+                                color = AetherColors.TextSecondary,
+                                fontSize = 10.5.sp
+                            )
+                        }
+                        M3ExpressiveSwitch(
+                            checked = cfg.useVdd,
+                            onCheckedChange = { enabled ->
+                                pendingStreamConfig = cfg.copy(
+                                    useVdd = enabled,
+                                    privacyBlankMonitors = if (enabled) cfg.privacyBlankMonitors else false
+                                )
+                            }
                         )
                     }
-                    M3ExpressiveSwitch(
-                        checked = cfg.privacyBlankMonitors && cfg.useVdd,
-                        onCheckedChange = { enabled ->
-                            if (cfg.useVdd) {
-                                pendingStreamConfig = cfg.copy(privacyBlankMonitors = enabled)
+
+                    if (hostDisplaysState.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                if (hostDisplaysState.size > 1) {
+                                    "Chọn màn hình đang phát (${hostDisplaysState.size} màn hình)"
+                                } else {
+                                    "Màn hình khả dụng"
+                                },
+                                color = AetherColors.TextSecondary,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            hostDisplaysState.forEach { d ->
+                                val isActive = d.index == activeDisplayIndexState
+                                Surface(
+                                    onClick = {
+                                        activeDisplayIndexState = d.index
+                                        AetherNative.nativeSwitchDisplay(d.index)
+                                        val updated = streamConfigState.copy(
+                                            targetDisplayIndex = if (d.isVirtual) -1 else d.index
+                                        )
+                                        streamConfigState = updated
+                                        prefs.saveStreamConfig(updated)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isActive) AetherColors.Primary.copy(alpha = 0.16f) else ComposeColor(0xFF131722),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isActive) AetherColors.Primary.copy(alpha = 0.65f) else ComposeColor.White.copy(alpha = 0.06f)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text(
+                                                d.name,
+                                                color = if (isActive) AetherColors.Primary else AetherColors.TextPrimary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                            val tag = when {
+                                                d.isVirtual -> "Màn hình ảo"
+                                                d.isPrimary -> "Màn hình chính"
+                                                else -> "Màn hình phụ"
+                                            }
+                                            Text(
+                                                "${d.width}×${d.height} • $tag",
+                                                color = AetherColors.TextSecondary,
+                                                fontSize = 10.sp,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                        }
+                                        if (isActive) {
+                                            Text(
+                                                "Đang phát",
+                                                color = AetherColors.Primary,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
-                    )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                "Tắt màn hình thật (Riêng tư)",
+                                color = if (cfg.useVdd || hostVddAttachedState) AetherColors.TextPrimary else AetherColors.TextSecondary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                if (hostVddAttachedState) {
+                                    "Chạm để tắt/bật ngay màn hình thật, tự bật lại khi ngắt."
+                                } else if (cfg.useVdd) {
+                                    "Chỉ giữ màn hình ảo khi stream, tự bật lại khi ngắt kết nối."
+                                } else {
+                                    "Cần bật màn hình ảo (VDD) để sử dụng."
+                                },
+                                color = AetherColors.TextSecondary,
+                                fontSize = 10.5.sp
+                            )
+                        }
+                        M3ExpressiveSwitch(
+                            checked = if (hostVddAttachedState) hostMonitorsBlankedState else (cfg.privacyBlankMonitors && cfg.useVdd),
+                            onCheckedChange = { enabled ->
+                                if (hostVddAttachedState) {
+                                    hostMonitorsBlankedState = enabled
+                                    AetherNative.nativeSetPrivacyBlank(enabled)
+                                    val updated = streamConfigState.copy(privacyBlankMonitors = enabled)
+                                    streamConfigState = updated
+                                    prefs.saveStreamConfig(updated)
+                                    pendingStreamConfig = cfg.copy(privacyBlankMonitors = enabled)
+                                } else if (cfg.useVdd) {
+                                    pendingStreamConfig = cfg.copy(privacyBlankMonitors = enabled)
+                                }
+                            }
+                        )
+                    }
                 }
             }
 
@@ -2319,11 +2464,12 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
         val maxBitrateKbps = cfg.effectiveMaxBitrateKbps()
         val encodeScalePct = cfg.streamScale.percent.coerceIn(50, 100)
         val privacyFlag = if (useVdd && cfg.privacyBlankMonitors) 1 else 0
+        val targetDisplayIdx = if (useVdd) -1 else cfg.targetDisplayIndex
         val capsJson = AetherNative.buildCapabilitiesJson(
             allowAv1, allowHevc, allowH264, hw.supports10Bit, false,
-            vddW, vddH, maxFps, useVdd, maxBitrateKbps, encodeScalePct, privacyFlag
+            vddW, vddH, maxFps, useVdd, maxBitrateKbps, encodeScalePct, privacyFlag, targetDisplayIdx
         )
-        onLog("StartSession display=${dm.widthPixels}x${dm.heightPixels} vdd=$useVdd(${vddW}x${vddH} [${cfg.vddScalePct}%] -> encode ${encodeScalePct}% privacy=${cfg.privacyBlankMonitors} @${maxFps}fps, codec=${cfg.codecPref.label}, max=${maxBitrateKbps}kbps) target='$targetId'")
+        onLog("StartSession display=${dm.widthPixels}x${dm.heightPixels} vdd=$useVdd(${vddW}x${vddH} [${cfg.vddScalePct}%] -> encode ${encodeScalePct}% privacy=${cfg.privacyBlankMonitors} targetDisplay=$targetDisplayIdx @${maxFps}fps, codec=${cfg.codecPref.label}, max=${maxBitrateKbps}kbps) target='$targetId'")
 
         val predCodecId = when {
             allowAv1 -> 0
@@ -2417,6 +2563,36 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
             if (::gamepadView.isInitialized) {
                 gamepadView.setCursorShape(width, height, hotspotX, hotspotY, rgba)
             }
+        }
+    }
+
+    override fun onDisplayList(displaysJson: String, activeIndex: Int, vddAttached: Boolean, monitorsBlanked: Boolean) {
+        val parsed = mutableListOf<HostDisplayInfo>()
+        try {
+            val arr = org.json.JSONArray(displaysJson)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                parsed.add(
+                    HostDisplayInfo(
+                        index = obj.optInt("index", i),
+                        name = obj.optString("name", "Display ${i + 1}"),
+                        width = obj.optInt("width", 0),
+                        height = obj.optInt("height", 0),
+                        left = obj.optInt("left", 0),
+                        top = obj.optInt("top", 0),
+                        isPrimary = obj.optBoolean("is_primary", false),
+                        isVirtual = obj.optBoolean("is_virtual", false)
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            onLog("Failed to parse display list JSON: ${e.message}")
+        }
+        runOnUiThread {
+            hostDisplaysState = parsed
+            activeDisplayIndexState = activeIndex
+            hostVddAttachedState = vddAttached
+            hostMonitorsBlankedState = monitorsBlanked
         }
     }
 

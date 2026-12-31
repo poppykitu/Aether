@@ -19,8 +19,8 @@ pub use host_ipc::{
 };
 pub use packets::{
     encode_packet, negotiate_stream_config, recommended_max_bitrate_kbps, ChromaFormat,
-    ClientPermissions, ControlMessage, ControllerKind, DecoderCapabilities, DisplayMode,
-    FeedbackPacket, GamepadState, InputEvent, NegotiatedStreamConfig, PacketHeader, PacketType,
+    ClientPermissions, ControlMessage, ControllerKind, DecoderCapabilities, DisplayInfo,
+    DisplayMode, FeedbackPacket, GamepadState, InputEvent, NegotiatedStreamConfig, PacketHeader, PacketType,
     ProtoError, StreamConfig, VideoCodec, AETHER_HEADER_LEN, AETHER_MAGIC, AETHER_PROTOCOL_VERSION,
 };
 pub use settings::{recommend_bitrate_for_link, HostConfig, NetworkProbeResult, StreamSettings};
@@ -106,6 +106,7 @@ mod tests {
             max_bitrate_kbps: None,
             encode_scale_pct: None,
             privacy_blank_monitors: None,
+            target_display_index: None,
         };
         let neg1 = negotiate_stream_config(&av1_client, &host_codecs, true, false, 40_000);
         assert_eq!(neg1.codec, VideoCodec::Av1);
@@ -124,6 +125,7 @@ mod tests {
             max_bitrate_kbps: None,
             encode_scale_pct: None,
             privacy_blank_monitors: None,
+            target_display_index: None,
         };
         let neg2 = negotiate_stream_config(&desktop_client, &host_codecs, true, true, 80_000);
         assert_eq!(neg2.codec, VideoCodec::Hevc);
@@ -141,6 +143,7 @@ mod tests {
             max_bitrate_kbps: None,
             encode_scale_pct: None,
             privacy_blank_monitors: None,
+            target_display_index: None,
         };
         let neg3 = negotiate_stream_config(&legacy_client, &host_codecs, true, false, 20_000);
         assert_eq!(neg3.codec, VideoCodec::H264);

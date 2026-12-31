@@ -1,4 +1,5 @@
-use crate::session::{FORCE_IDR_REQ, INPUT_TX, MIC_TX, SESSION_ACTIVE};
+use crate::session::{CONTROL_TX, FORCE_IDR_REQ, INPUT_TX, MIC_TX, SESSION_ACTIVE};
+use aether_proto::ControlMessage;
 use aether_proto::{ControllerKind, GamepadState, InputEvent};
 use jni::objects::{JByteArray, JClass};
 use jni::sys::{jboolean, jfloat, jint};
@@ -156,6 +157,51 @@ pub extern "system" fn Java_app_aether_stream_AetherNative_nativeRequestIdr<'loc
     _class: JClass<'local>,
 ) {
     FORCE_IDR_REQ.store(true, Ordering::SeqCst);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_aether_stream_AetherNative_nativeSwitchDisplay<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    output_index: jint,
+) {
+    if output_index < 0 {
+        return;
+    }
+    if let Ok(guard) = CONTROL_TX.lock() {
+        if let Some(ref tx) = *guard {
+            let _ = tx.send(ControlMessage::SwitchDisplay {
+                output_index: output_index as u32,
+            });
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_aether_stream_AetherNative_nativeSetPrivacyBlank<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    enabled: jboolean,
+) {
+    if let Ok(guard) = CONTROL_TX.lock() {
+        if let Some(ref tx) = *guard {
+            let _ = tx.send(ControlMessage::SetPrivacyBlank {
+                enabled: enabled != 0,
+            });
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_aether_stream_AetherNative_nativeRefreshDisplays<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    if let Ok(guard) = CONTROL_TX.lock() {
+        if let Some(ref tx) = *guard {
+            let _ = tx.send(ControlMessage::ListDisplays);
+        }
+    }
 }
 
 #[no_mangle]

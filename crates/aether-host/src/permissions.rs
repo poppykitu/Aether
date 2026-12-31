@@ -41,7 +41,12 @@ impl PermissionGate {
             }
             ControlMessage::SessionNegotiate(_)
             | ControlMessage::SessionAccepted { .. }
-            | ControlMessage::RequestKeyframe => true,
+            | ControlMessage::RequestKeyframe
+            | ControlMessage::ListDisplays
+            | ControlMessage::DisplayList { .. } => true,
+            ControlMessage::SwitchDisplay { .. } | ControlMessage::SetPrivacyBlank { .. } => {
+                self.permissions.contains(ClientPermissions::VIEW_STREAM)
+            }
         }
     }
 }

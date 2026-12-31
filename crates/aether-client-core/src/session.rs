@@ -1,6 +1,7 @@
 use crate::{encode_encrypted_json, encode_input_packet, ReassembledFrame, VideoReassembler};
 use aether_proto::{
-    encode_packet, FeedbackPacket, InputEvent, PacketHeader, PacketType, TransportCipher,
+    encode_packet, ControlMessage, DisplayInfo, FeedbackPacket, InputEvent, PacketHeader,
+    PacketType, TransportCipher,
 };
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -27,6 +28,12 @@ pub enum ClientEvent {
         hotspot_x: u16,
         hotspot_y: u16,
         rgba: Vec<u8>,
+    },
+    DisplayList {
+        displays: Vec<DisplayInfo>,
+        active_index: u32,
+        vdd_attached: bool,
+        monitors_blanked: bool,
     },
     Pong {
         sequence: u32,
@@ -259,6 +266,22 @@ impl StreamSession {
         }
     }
 
+    pub async fn send_control(&mut self, msg: &ControlMessage) {
+        if let Ok(payload) = serde_json::to_vec(msg) {
+            if let Ok(ct) = self
+                .cipher
+                .encrypt_with_nonce(self.input_seq as u64, &payload)
+            {
+                let pkt = encode_packet(
+                    &PacketHeader::new(PacketType::ControlReliable, self.session_id, self.input_seq),
+                    &ct,
+                );
+                self.input_seq = self.input_seq.wrapping_add(1);
+                let _ = self.sock.send_to(&pkt, self.host_addr).await;
+            }
+        }
+    }
+
     pub async fn send_feedback(&mut self, fb: &FeedbackPacket) {
         if let Ok(pkt) = encode_encrypted_json(
             &self.cipher,
@@ -433,6 +456,27 @@ impl StreamSession {
                     {
                         if let Some(ev) = self.cursor_assembler.push_chunk(&pt) {
                             events.push(ev);
+                        }
+                    }
+                }
+                PacketType::ControlReliable => {
+                    if let Ok(pt) = self
+                        .cipher
+                        .decrypt_with_nonce(rhdr.sequence as u64, rpayload)
+                    {
+                        if let Ok(ControlMessage::DisplayList {
+                            displays,
+                            active_index,
+                            vdd_attached,
+                            monitors_blanked,
+                        }) = serde_json::from_slice::<ControlMessage>(&pt)
+                        {
+                            events.push(ClientEvent::DisplayList {
+                                displays,
+                                active_index,
+                                vdd_attached,
+                                monitors_blanked,
+                            });
                         }
                     }
                 }

@@ -3,7 +3,9 @@ use aether_client_core::{
     connect_to_host, perform_client_handshake, ClientEvent, ClientHandshakeParams, ConnectParams,
     ConnectTarget, StreamSession,
 };
-use aether_proto::{AetherKeypair, DecoderCapabilities, FeedbackPacket, InputEvent, VideoCodec};
+use aether_proto::{
+    AetherKeypair, ControlMessage, DecoderCapabilities, FeedbackPacket, InputEvent, VideoCodec,
+};
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
@@ -17,6 +19,8 @@ static SESSION_GEN: AtomicU64 = AtomicU64::new(0);
 pub(crate) static FORCE_IDR_REQ: AtomicBool = AtomicBool::new(false);
 pub(crate) static INPUT_TX: Mutex<Option<mpsc::UnboundedSender<InputEvent>>> = Mutex::new(None);
 pub(crate) static MIC_TX: Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>> = Mutex::new(None);
+pub(crate) static CONTROL_TX: Mutex<Option<mpsc::UnboundedSender<ControlMessage>>> =
+    Mutex::new(None);
 
 fn read_leb128(data: &[u8], pos: &mut usize) -> Option<usize> {
     let mut val = 0usize;
@@ -183,6 +187,9 @@ pub extern "system" fn Java_app_aether_stream_AetherNative_nativeStartSession<'l
             *guard = None;
         }
         if let Ok(mut guard) = MIC_TX.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = CONTROL_TX.lock() {
             *guard = None;
         }
         SESSION_ACTIVE.store(false, Ordering::SeqCst);
@@ -395,6 +402,10 @@ async fn run_android_session(
     if let Ok(mut guard) = MIC_TX.lock() {
         *guard = Some(mic_tx);
     }
+    let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<ControlMessage>();
+    if let Ok(mut guard) = CONTROL_TX.lock() {
+        *guard = Some(ctrl_tx);
+    }
 
     let mut session = StreamSession::new(conn.sock, conn.host_addr, session_id, cipher);
     session.send_keepalive_ping().await;
@@ -434,6 +445,12 @@ async fn run_android_session(
                 session.send_input(&ev).await;
                 while let Ok(more) = rx.try_recv() {
                     session.send_input(&more).await;
+                }
+            }
+            Some(ctrl_msg) = ctrl_rx.recv() => {
+                session.send_control(&ctrl_msg).await;
+                while let Ok(more) = ctrl_rx.try_recv() {
+                    session.send_control(&more).await;
                 }
             }
             Some(mic_pkt) = mic_rx.recv() => {
@@ -571,6 +588,36 @@ async fn run_android_session(
                         if jenv.exception_check().unwrap_or(false) {
                             let _ = jenv.exception_clear();
                         }
+                    }
+                }
+                ClientEvent::DisplayList {
+                    displays,
+                    active_index,
+                    vdd_attached,
+                    monitors_blanked,
+                } => {
+                    let displays_json = serde_json::to_string(&displays).unwrap_or_else(|_| "[]".into());
+                    if let Ok(mut jenv) = jvm.attach_current_thread() {
+                        let cb_ref = &cb;
+                        let _ = jenv.with_local_frame(8, |env| -> jni::errors::Result<()> {
+                            if let Ok(jjson) = env.new_string(&displays_json) {
+                                let _ = env.call_method(
+                                    cb_ref,
+                                    "onDisplayList",
+                                    "(Ljava/lang/String;IZZ)V",
+                                    &[
+                                        JValue::Object(&jjson),
+                                        JValue::Int(active_index as i32),
+                                        JValue::Bool(if vdd_attached { 1 } else { 0 }),
+                                        JValue::Bool(if monitors_blanked { 1 } else { 0 }),
+                                    ],
+                                );
+                            }
+                            if env.exception_check().unwrap_or(false) {
+                                let _ = env.exception_clear();
+                            }
+                            Ok(())
+                        });
                     }
                 }
                 ClientEvent::CursorShape {

@@ -39,6 +39,8 @@ int32_t aether_vdd_detach(uint32_t display_id);
 int32_t aether_vdd_set_physical_monitors(bool enabled);
 
 // --- DXGI Desktop Duplication Capture (Zero-Copy ID3D11Texture2D) ---
+/// Enumerates active DXGI display outputs as UTF-8 JSON array.
+int32_t aether_list_displays(char* out_json_utf8, uint32_t out_cap);
 AetherCaptureCtx* aether_capture_create(uint32_t output_index);
 /// Acquires the next desktop frame into an internal GPU ID3D11Texture2D.
 /// Returns 0 on new frame, 1 on timeout (no change), negative on error/access lost.

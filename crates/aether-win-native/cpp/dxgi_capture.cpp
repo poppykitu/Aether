@@ -264,7 +264,130 @@ static void composite_cursor(AetherCaptureCtx* ctx) {
     ctx->context->CopySubresourceRegion(ctx->composited_texture.Get(), 0, static_cast<UINT>(x0), static_cast<UINT>(y0), 0, ctx->cursor_staging.Get(), 0, &back_box);
 }
 
+static void json_escape_append(std::string& out, const char* s) {
+    if (!s) return;
+    for (const char* p = s; *p; ++p) {
+        unsigned char c = static_cast<unsigned char>(*p);
+        if (c == '"' || c == '\\') {
+            out.push_back('\\');
+            out.push_back(static_cast<char>(c));
+        } else if (c >= 0x20) {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+}
+
+static bool lookup_friendly_monitor_name(const wchar_t* gdi_device_name, char* out_utf8, int out_cap) {
+    if (!gdi_device_name || !out_utf8 || out_cap <= 0) return false;
+    UINT path_cnt = 0, mode_cnt = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_cnt, &mode_cnt) != ERROR_SUCCESS) {
+        return false;
+    }
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_cnt);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_cnt);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_cnt, paths.data(), &mode_cnt, modes.data(), nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+    for (const auto& p : paths) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME src{};
+        src.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        src.header.size = sizeof(src);
+        src.header.adapterId = p.sourceInfo.adapterId;
+        src.header.id = p.sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&src.header) != ERROR_SUCCESS) continue;
+        if (wcscmp(src.viewGdiDeviceName, gdi_device_name) != 0) continue;
+
+        DISPLAYCONFIG_TARGET_DEVICE_NAME tgt{};
+        tgt.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        tgt.header.size = sizeof(tgt);
+        tgt.header.adapterId = p.targetInfo.adapterId;
+        tgt.header.id = p.targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&tgt.header) == ERROR_SUCCESS &&
+            tgt.flags.friendlyNameFromEdid &&
+            tgt.monitorFriendlyDeviceName[0] != L'\0') {
+            int n = WideCharToMultiByte(CP_UTF8, 0, tgt.monitorFriendlyDeviceName, -1, out_utf8, out_cap, nullptr, nullptr);
+            return n > 1;
+        }
+    }
+    return false;
+}
+
 extern "C" {
+
+int32_t aether_list_displays(char* out_json_utf8, uint32_t out_cap) {
+    if (!out_json_utf8 || out_cap < 4) return -1;
+    ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+        return -2;
+    }
+    const int32_t vdd_idx = aether_vdd_get_dxgi_output_index();
+    std::string json;
+    json.reserve(512);
+    json.push_back('[');
+    bool first = true;
+    int display_num = 0;
+
+    ComPtr<IDXGIAdapter1> adapter;
+    for (UINT a = 0; factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
+        ComPtr<IDXGIOutput> output;
+        for (UINT o = 0; adapter->EnumOutputs(o, &output) != DXGI_ERROR_NOT_FOUND; ++o) {
+            DXGI_OUTPUT_DESC desc{};
+            if (FAILED(output->GetDesc(&desc)) || !desc.AttachedToDesktop) {
+                output.Reset();
+                continue;
+            }
+            const LONG w = desc.DesktopCoordinates.right - desc.DesktopCoordinates.left;
+            const LONG h = desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top;
+            if (w <= 0 || h <= 0) {
+                output.Reset();
+                continue;
+            }
+            ++display_num;
+            const uint32_t packed_idx = (static_cast<uint32_t>(a) << 16) | static_cast<uint32_t>(o);
+            const bool is_primary = (desc.DesktopCoordinates.left == 0 && desc.DesktopCoordinates.top == 0);
+            const bool is_virtual = (vdd_idx >= 0 && static_cast<uint32_t>(vdd_idx) == packed_idx);
+
+            char name_utf8[160]{};
+            if (is_virtual) {
+                std::snprintf(name_utf8, sizeof(name_utf8), "Aether Virtual Display");
+            } else if (!lookup_friendly_monitor_name(desc.DeviceName, name_utf8, sizeof(name_utf8))) {
+                char gdi_utf8[96]{};
+                WideCharToMultiByte(CP_UTF8, 0, desc.DeviceName, -1, gdi_utf8, sizeof(gdi_utf8), nullptr, nullptr);
+                if (gdi_utf8[0] != '\0') {
+                    std::snprintf(name_utf8, sizeof(name_utf8), "Display %d (%s)", display_num, gdi_utf8);
+                } else {
+                    std::snprintf(name_utf8, sizeof(name_utf8), "Display %d", display_num);
+                }
+            }
+
+            if (!first) json.push_back(',');
+            first = false;
+            char item[256]{};
+            std::snprintf(
+                item,
+                sizeof(item),
+                "{\"index\":%u,\"width\":%ld,\"height\":%ld,\"left\":%ld,\"top\":%ld,\"is_primary\":%s,\"is_virtual\":%s,\"name\":\"",
+                packed_idx,
+                w,
+                h,
+                desc.DesktopCoordinates.left,
+                desc.DesktopCoordinates.top,
+                is_primary ? "true" : "false",
+                is_virtual ? "true" : "false"
+            );
+            json.append(item);
+            json_escape_append(json, name_utf8);
+            json.append("\"}");
+            output.Reset();
+        }
+        adapter.Reset();
+    }
+    json.push_back(']');
+    if (json.size() >= out_cap) return -3;
+    std::memcpy(out_json_utf8, json.data(), json.size());
+    out_json_utf8[json.size()] = '\0';
+    return static_cast<int32_t>(json.size());
+}
 
 static bool capture_create_impl(AetherCaptureCtx* ctx, uint32_t output_index) {
     aether_sync_thread_to_input_desktop();

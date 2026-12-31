@@ -83,6 +83,7 @@ extern "C" {
     pub fn aether_vdd_detach(display_id: u32) -> i32;
     pub fn aether_vdd_set_physical_monitors(enabled: bool) -> i32;
 
+    pub fn aether_list_displays(out_json_utf8: *mut c_char, out_cap: u32) -> i32;
     pub fn aether_capture_create(output_index: u32) -> *mut AetherCaptureCtx;
     pub fn aether_capture_acquire_frame(
         ctx: *mut AetherCaptureCtx,
@@ -517,6 +518,17 @@ impl AudioPlayer {
         let frames = (pcm.len() / self.channels as usize) as u32;
         unsafe { aether_audio_render_write_i16(self.ctx, pcm.as_ptr(), frames) }
     }
+}
+
+/// Returns active Windows DXGI display outputs as a JSON array string.
+pub fn list_displays_json() -> Option<String> {
+    let mut buf = vec![0u8; 16 * 1024];
+    let len = unsafe { aether_list_displays(buf.as_mut_ptr() as *mut c_char, buf.len() as u32) };
+    if len <= 0 {
+        return None;
+    }
+    let slice = &buf[..(len as usize).min(buf.len())];
+    String::from_utf8(slice.to_vec()).ok()
 }
 
 /// Returns active Windows WASAPI render devices as JSON string.

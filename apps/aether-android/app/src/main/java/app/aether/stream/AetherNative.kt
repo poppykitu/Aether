@@ -20,7 +20,8 @@ object AetherNative {
         useVdd: Boolean,
         maxBitrateKbps: Int,
         encodeScalePct: Int = 100,
-        privacyBlankMonitors: Int = -1
+        privacyBlankMonitors: Int = -1,
+        targetDisplayIndex: Int = -1
     ): String
 
     external fun nativeDiscoverDevices(
@@ -69,6 +70,9 @@ object AetherNative {
     )
 
     external fun nativeRequestIdr()
+    external fun nativeSwitchDisplay(outputIndex: Int)
+    external fun nativeSetPrivacyBlank(enabled: Boolean)
+    external fun nativeRefreshDisplays()
     external fun nativeStopSession()
 
     interface FrameCallback {
@@ -81,6 +85,7 @@ object AetherNative {
         fun onMetrics(rttMs: Float, jitterMs: Float, lossPct: Float, bitrateKbps: Int) {}
         fun onVideoLatency(videoMs: Float) {}
         fun onCursorShape(width: Int, height: Int, hotspotX: Int, hotspotY: Int, rgba: ByteArray) {}
+        fun onDisplayList(displaysJson: String, activeIndex: Int, vddAttached: Boolean, monitorsBlanked: Boolean) {}
         fun onLanEndpoint(addr: String) {}
     }
 }

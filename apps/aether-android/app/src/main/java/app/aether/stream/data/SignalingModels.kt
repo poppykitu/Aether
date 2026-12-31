@@ -107,12 +107,24 @@ data class NetworkProbeResult(
     val summary: String
 )
 
+data class HostDisplayInfo(
+    val index: Int,
+    val name: String,
+    val width: Int,
+    val height: Int,
+    val left: Int = 0,
+    val top: Int = 0,
+    val isPrimary: Boolean = false,
+    val isVirtual: Boolean = false
+)
+
 data class StreamConfig(
     val fps: Int = 120,
     val codecPref: CodecPref = CodecPref.AUTO,
     val qualityPreset: QualityPreset = QualityPreset.AUTO,
     val customBitrateMbps: Int = 35,
     val useVdd: Boolean = true,
+    val targetDisplayIndex: Int = -1,
     val privacyBlankMonitors: Boolean = false,
     val vddResolution: VddResolution = VddResolution.NATIVE,
     val vddScalePct: Int = 100,

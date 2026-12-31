@@ -19,6 +19,7 @@ pub fn build_android_caps_json(
     max_bitrate_kbps: u32,
     encode_scale_pct: u32,
     privacy_blank_monitors: Option<bool>,
+    target_display_index: Option<u32>,
 ) -> String {
     let mut hw_codecs = Vec::new();
     if has_hw_av1 {
@@ -46,6 +47,7 @@ pub fn build_android_caps_json(
         },
         encode_scale_pct: Some(encode_scale_pct.clamp(50, 100)),
         privacy_blank_monitors,
+        target_display_index,
     };
     serde_json::to_string(&caps).unwrap_or_default()
 }
@@ -66,11 +68,17 @@ pub extern "system" fn Java_app_aether_stream_AetherNative_buildCapabilitiesJson
     max_bitrate_kbps: jint,
     encode_scale_pct: jint,
     privacy_blank_monitors: jint,
+    target_display_index: jint,
 ) -> jstring {
     let privacy_opt = match privacy_blank_monitors {
         0 => Some(false),
         1 => Some(true),
         _ => None, // -1 = inherit host setting
+    };
+    let target_display_opt = if target_display_index >= 0 {
+        Some(target_display_index as u32)
+    } else {
+        None
     };
     let json = build_android_caps_json(
         has_hw_av1 != 0,
@@ -85,6 +93,7 @@ pub extern "system" fn Java_app_aether_stream_AetherNative_buildCapabilitiesJson
         max_bitrate_kbps.max(0) as u32,
         encode_scale_pct.clamp(50, 100) as u32,
         privacy_opt,
+        target_display_opt,
     );
     env.new_string(json).expect("alloc jstring").into_raw()
 }
@@ -108,6 +117,7 @@ mod tests {
             30_000,
             50,
             Some(true),
+            Some(1),
         );
         let caps: DecoderCapabilities = serde_json::from_str(&json).unwrap();
         assert!(!caps.supports_444);
@@ -115,6 +125,7 @@ mod tests {
         assert_eq!(caps.max_bitrate_kbps, Some(30_000));
         assert_eq!(caps.encode_scale_pct, Some(50));
         assert_eq!(caps.privacy_blank_monitors, Some(true));
+        assert_eq!(caps.target_display_index, Some(1));
         assert_eq!(caps.hw_codecs[0], VideoCodec::Av1);
     }
 }

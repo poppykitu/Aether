@@ -196,6 +196,23 @@ pub struct DecoderCapabilities {
     /// Optional client override for privacy blanking physical monitors while VDD is active.
     #[serde(default)]
     pub privacy_blank_monitors: Option<bool>,
+    /// Optional preferred DXGI output index `(adapter_idx << 16) | out_idx` when `use_vdd` is false.
+    #[serde(default)]
+    pub target_display_index: Option<u32>,
+}
+
+/// Metadata describing an active Windows display output available for capture.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DisplayInfo {
+    /// Packed DXGI index `(adapter_idx << 16) | out_idx`.
+    pub index: u32,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub left: i32,
+    pub top: i32,
+    pub is_primary: bool,
+    pub is_virtual: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -384,6 +401,23 @@ pub enum ControlMessage {
         data: Vec<u8>,
     },
     RequestKeyframe,
+    /// Client requests the Host's current list of active displays.
+    ListDisplays,
+    /// Host sends its active displays and currently captured output index.
+    DisplayList {
+        displays: Vec<DisplayInfo>,
+        active_index: u32,
+        vdd_attached: bool,
+        monitors_blanked: bool,
+    },
+    /// Client switches the live capture stream to a specific DXGI output index.
+    SwitchDisplay {
+        output_index: u32,
+    },
+    /// Client toggles privacy blanking of physical monitors while VDD is active.
+    SetPrivacyBlank {
+        enabled: bool,
+    },
 }
 
 pub fn encode_packet(header: &PacketHeader, payload: &[u8]) -> Bytes {

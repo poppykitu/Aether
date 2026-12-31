@@ -510,6 +510,7 @@ mod tests {
             max_bitrate_kbps: None,
             encode_scale_pct: None,
             privacy_blank_monitors: None,
+            target_display_index: None,
         };
         let spec = PrewarmSpec::from_caps(&caps, &HostConfig::default());
         assert_eq!(spec.width, 3840);

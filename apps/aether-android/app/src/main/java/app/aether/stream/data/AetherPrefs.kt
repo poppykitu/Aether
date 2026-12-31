@@ -57,6 +57,7 @@ class AetherPrefs(context: Context) {
             qualityPreset = QualityPreset.fromKey(prefs.getString(KEY_QUALITY_PRESET, "auto")),
             customBitrateMbps = prefs.getInt(KEY_CUSTOM_BITRATE_MBPS, 35).coerceIn(5, 120),
             useVdd = prefs.getBoolean(KEY_USE_VDD, true),
+            targetDisplayIndex = prefs.getInt(KEY_TARGET_DISPLAY_INDEX, -1),
             privacyBlankMonitors = prefs.getBoolean(KEY_PRIVACY_BLANK_MONITORS, false),
             vddResolution = VddResolution.fromIndex(prefs.getInt(KEY_RES_IDX, 0)),
             vddScalePct = prefs.getInt(KEY_VDD_SCALE_PCT, 100).coerceIn(50, 100),
@@ -98,6 +99,7 @@ class AetherPrefs(context: Context) {
             .putString(KEY_QUALITY_PRESET, config.qualityPreset.key)
             .putInt(KEY_CUSTOM_BITRATE_MBPS, config.customBitrateMbps.coerceIn(5, 120))
             .putBoolean(KEY_USE_VDD, config.useVdd)
+            .putInt(KEY_TARGET_DISPLAY_INDEX, config.targetDisplayIndex)
             .putBoolean(KEY_PRIVACY_BLANK_MONITORS, config.privacyBlankMonitors)
             .putInt(KEY_RES_IDX, config.vddResolution.index)
             .putInt(KEY_VDD_SCALE_PCT, config.vddScalePct.coerceIn(50, 100))
@@ -134,6 +136,7 @@ class AetherPrefs(context: Context) {
         const val KEY_VDD_SCALE_PCT = "vdd_scale_pct"
         const val KEY_STREAM_SCALE = "stream_scale"
         const val KEY_USE_VDD = "use_vdd"
+        const val KEY_TARGET_DISPLAY_INDEX = "target_display_index"
         const val KEY_PRIVACY_BLANK_MONITORS = "privacy_blank_monitors"
         const val KEY_SHOW_GAMEPAD = "show_gamepad"
         const val KEY_SHOW_HUD = "show_hud"

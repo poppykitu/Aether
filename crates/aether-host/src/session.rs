@@ -11,13 +11,13 @@ use aether_nat::stun::is_stun_binding_response;
 use aether_proto::{
     compute_parity_shards, encode_packet, extract_pin_from_ready_tag, negotiate_stream_config,
     recommended_max_bitrate_kbps, AetherKeypair, ClientPermissions, ControlMessage,
-    DecoderCapabilities, EndReason, FecEncoder, FeedbackPacket, HandshakeSession, HostConfig,
-    HostEvent, InputEvent, NegotiatedStreamConfig, OpusAudioDecoder, OpusAudioEncoder,
+    DecoderCapabilities, DisplayInfo, EndReason, FecEncoder, FeedbackPacket, HandshakeSession,
+    HostConfig, HostEvent, InputEvent, NegotiatedStreamConfig, OpusAudioDecoder, OpusAudioEncoder,
     PacketHeader, PacketType, ReliableControlChannel, Route, TransportCipher, VideoCodec,
 };
 use aether_win_native::{
-    clipboard_set_text, AetherCodec, AudioLoopback, AudioPlayer, DxgiCapture, InputInjector,
-    TabletModeGuard, VideoEncoder,
+    clipboard_set_text, list_displays_json, AetherCodec, AudioLoopback, AudioPlayer, DxgiCapture,
+    InputInjector, TabletModeGuard, VideoEncoder,
 };
 use std::net::SocketAddr;
 use std::sync::{
@@ -384,7 +384,7 @@ pub async fn run_session(
     // the exact VDD + DXGI pipeline while UDP punching is still running.
     prewarm.remember_client_spec(&sess.from_device_id, target_spec);
 
-    let (vdd, output_idx, vdd_attached, monitors_blanked, _tablet_mode_guard, mut capture) =
+    let (vdd, mut output_idx, vdd_attached, mut monitors_blanked, _tablet_mode_guard, mut capture) =
         if let Some(warm) = prewarm.take_for_session(sess.session_id, target_spec).await {
             (
                 warm.vdd,
@@ -400,15 +400,23 @@ pub async fn run_session(
                 let vdd_spec = target_spec.display_spec();
                 match vdd.attach_spec(&vdd_spec, &injector) {
                     Some(idx) => (idx, true),
-                    None => (cfg_snapshot.stream_settings.output_index, false),
+                    None => (
+                        sess.client_caps
+                            .target_display_index
+                            .unwrap_or(cfg_snapshot.stream_settings.output_index),
+                        false,
+                    ),
                 }
             } else {
+                let chosen_idx = sess
+                    .client_caps
+                    .target_display_index
+                    .unwrap_or(cfg_snapshot.stream_settings.output_index);
                 injector.reset_display_rect();
                 info!(
-                    "Client disabled VDD (use_vdd=false); using display {}",
-                    cfg_snapshot.stream_settings.output_index
+                    "Client disabled VDD (use_vdd=false); using display {chosen_idx}"
                 );
-                (cfg_snapshot.stream_settings.output_index, false)
+                (chosen_idx, false)
             };
 
             let mut monitors_blanked = false;
@@ -474,6 +482,16 @@ pub async fn run_session(
     });
 
     let pkt_seq = Arc::new(AtomicU32::new(1));
+    // Push initial active display list to client so multi-monitor selector is populated immediately.
+    send_display_list(
+        &sock,
+        &sess,
+        &pkt_seq,
+        output_idx,
+        vdd_attached,
+        monitors_blanked,
+    )
+    .await;
     let audio_stop = Arc::new(AtomicBool::new(false));
     let audio_task = if cfg_snapshot.stream_settings.audio_enabled {
         Some(spawn_audio_task(
@@ -597,7 +615,15 @@ pub async fn run_session(
                 &sock,
                 &sess,
                 &gate,
+                &injector,
                 &input_sink,
+                &vdd,
+                &mut capture,
+                &mut output_idx,
+                vdd_attached,
+                &mut monitors_blanked,
+                &mut encoder_device_key,
+                &pkt_seq,
                 ihdr,
                 ipayload,
                 &mut mic_decoder,
@@ -876,12 +902,49 @@ pub async fn run_session(
     reconnect_pkt
 }
 
+async fn send_display_list(
+    sock: &UdpSocket,
+    sess: &EstablishedSession,
+    pkt_seq: &AtomicU32,
+    active_index: u32,
+    vdd_attached: bool,
+    monitors_blanked: bool,
+) {
+    let displays: Vec<DisplayInfo> = list_displays_json()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    let msg = ControlMessage::DisplayList {
+        displays,
+        active_index,
+        vdd_attached,
+        monitors_blanked,
+    };
+    if let Ok(payload) = serde_json::to_vec(&msg) {
+        let seq = pkt_seq.fetch_add(1, Ordering::Relaxed);
+        if let Ok(ct) = sess.cipher.encrypt_with_nonce(seq as u64, &payload) {
+            let wire = encode_packet(
+                &PacketHeader::new(PacketType::ControlReliable, sess.session_id, seq),
+                &ct,
+            );
+            let _ = sock.send_to(&wire, sess.peer).await;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_client_packet(
     sock: &UdpSocket,
     sess: &EstablishedSession,
     gate: &PermissionGate,
+    injector: &InputInjector,
     input_sink: &WinInputSink,
+    vdd: &WinVirtualDisplay,
+    capture: &mut DxgiCaptureSource,
+    output_idx: &mut u32,
+    vdd_attached: bool,
+    monitors_blanked: &mut bool,
+    encoder_device_key: &mut Option<(usize, u32, u32)>,
+    pkt_seq: &AtomicU32,
     hdr: PacketHeader,
     payload: &[u8],
     mic_decoder: &mut Option<OpusAudioDecoder>,
@@ -954,18 +1017,95 @@ async fn handle_client_packet(
         }
         PacketType::ControlReliable => {
             if let Ok(pt) = sess.cipher.decrypt_with_nonce(hdr.sequence as u64, payload) {
-                if let Ok(ack_seq) = ctrl_chan.on_receive(hdr.sequence, &pt) {
-                    let ack = encode_packet(
-                        &PacketHeader::new(PacketType::ControlAck, sess.session_id, ack_seq),
-                        &[],
-                    );
-                    let _ = sock.send_to(&ack, sess.peer).await;
-                }
-                while let Some(cmsg) = ctrl_chan.pop_ready() {
-                    if gate.allow_control(&cmsg) {
-                        if let ControlMessage::ClipboardText { text } = cmsg {
-                            clipboard_set_text(&text);
-                            info!("Clipboard sync applied ({} chars)", text.len());
+                let ack = encode_packet(
+                    &PacketHeader::new(PacketType::ControlAck, sess.session_id, hdr.sequence),
+                    &[],
+                );
+                let _ = sock.send_to(&ack, sess.peer).await;
+
+                // Handle stateless display/control commands immediately without blocking on reorder buffer.
+                let direct_msg = serde_json::from_slice::<ControlMessage>(&pt).ok();
+                if let Some(ref cmsg) = direct_msg {
+                    if gate.allow_control(cmsg) {
+                        match cmsg {
+                            ControlMessage::ListDisplays => {
+                                send_display_list(
+                                    sock,
+                                    sess,
+                                    pkt_seq,
+                                    *output_idx,
+                                    vdd_attached,
+                                    *monitors_blanked,
+                                )
+                                .await;
+                            }
+                            ControlMessage::SwitchDisplay { output_index } => {
+                                let target = *output_index;
+                                if target != *output_idx {
+                                    info!("Client requested live display switch: {} -> {target}", *output_idx);
+                                    if let Some(new_cap) = DxgiCaptureSource::new(target) {
+                                        *encoder = None;
+                                        *encoder_device_key = None;
+                                        *capture = new_cap;
+                                        *output_idx = target;
+                                        *force_idr_pending = true;
+                                        if let Some((l, t, r, b)) = capture.desktop_rect() {
+                                            injector.set_display_rect(l, t, r, b);
+                                            info!("Mouse absolute rect mapped to display {target}: ({l},{t}) -> ({r},{b})");
+                                        }
+                                    } else {
+                                        warn!("Failed to switch capture to display {target}");
+                                    }
+                                }
+                                send_display_list(
+                                    sock,
+                                    sess,
+                                    pkt_seq,
+                                    *output_idx,
+                                    vdd_attached,
+                                    *monitors_blanked,
+                                )
+                                .await;
+                            }
+                            ControlMessage::SetPrivacyBlank { enabled } => {
+                                if vdd_attached {
+                                    match vdd.set_physical_monitors_enabled(!*enabled) {
+                                        Ok(()) => {
+                                            *monitors_blanked = *enabled;
+                                            info!("Client toggled privacy blank monitors -> {enabled}");
+                                        }
+                                        Err(e) => {
+                                            warn!("Failed to toggle privacy blank monitors ({enabled}): {e}");
+                                        }
+                                    }
+                                }
+                                send_display_list(
+                                    sock,
+                                    sess,
+                                    pkt_seq,
+                                    *output_idx,
+                                    vdd_attached,
+                                    *monitors_blanked,
+                                )
+                                .await;
+                            }
+                            ControlMessage::ClipboardText { text } => {
+                                clipboard_set_text(text);
+                                info!("Clipboard sync applied ({} chars)", text.len());
+                            }
+                            ControlMessage::RequestKeyframe => {
+                                *force_idr_pending = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if ctrl_chan.on_receive(hdr.sequence, &pt).is_ok() {
+                    while let Some(cmsg) = ctrl_chan.pop_ready() {
+                        if gate.allow_control(&cmsg) {
+                            if let ControlMessage::ClipboardText { text } = cmsg {
+                                clipboard_set_text(&text);
+                                info!("Clipboard sync applied ({} chars)", text.len());
+                            }
                         }
                     }
                 }
