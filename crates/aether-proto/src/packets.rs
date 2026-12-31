@@ -193,6 +193,9 @@ pub struct DecoderCapabilities {
     /// the encoded video stream to save bandwidth.
     #[serde(default)]
     pub encode_scale_pct: Option<u32>,
+    /// Optional client override for privacy blanking physical monitors while VDD is active.
+    #[serde(default)]
+    pub privacy_blank_monitors: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

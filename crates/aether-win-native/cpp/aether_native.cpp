@@ -6,6 +6,7 @@
 #include <wrl/client.h>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -44,6 +45,10 @@ static bool g_vdd_attached = false;
 static uint32_t g_vdd_req_w = 0;
 static uint32_t g_vdd_req_h = 0;
 static uint32_t g_vdd_req_fps = 60;
+static std::mutex g_display_cfg_mu;
+static bool g_physical_blanked = false;
+static std::vector<DISPLAYCONFIG_PATH_INFO> g_saved_display_paths;
+static std::vector<DISPLAYCONFIG_MODE_INFO> g_saved_display_modes;
 
 static HANDLE open_sudovda_device() {
     HDEVINFO dis = SetupDiGetClassDevsA(&SUDOVDA::SUVDA_INTERFACE_GUID, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
@@ -267,6 +272,11 @@ void aether_vdd_ping(void) {
 }
 
 int32_t aether_vdd_detach(uint32_t /*display_id*/) {
+    // Always restore physical monitors BEFORE removing the virtual display so the user
+    // is never stranded on a black screen after a session ends.
+    if (g_physical_blanked) {
+        aether_vdd_set_physical_monitors(true);
+    }
     if (g_vdd_handle == INVALID_HANDLE_VALUE) {
         g_vdd_handle = open_sudovda_device();
     }
@@ -282,7 +292,121 @@ int32_t aether_vdd_detach(uint32_t /*display_id*/) {
     return 0;
 }
 
-int32_t aether_vdd_set_physical_monitors(bool /*enabled*/) {
+int32_t aether_vdd_set_physical_monitors(bool enabled) {
+    std::lock_guard<std::mutex> lock(g_display_cfg_mu);
+
+    if (enabled) {
+        if (!g_physical_blanked && g_saved_display_paths.empty()) {
+            return 0;
+        }
+        LONG rc = ERROR_GEN_FAILURE;
+        if (!g_saved_display_paths.empty()) {
+            rc = SetDisplayConfig(
+                static_cast<UINT32>(g_saved_display_paths.size()),
+                g_saved_display_paths.data(),
+                static_cast<UINT32>(g_saved_display_modes.size()),
+                g_saved_display_modes.data(),
+                SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_VIRTUAL_MODE_AWARE
+            );
+            std::fprintf(stderr, "[aether-vdd] Restore physical monitors (saved topology) -> rc=%ld\n", rc);
+        }
+        if (rc != ERROR_SUCCESS) {
+            // Safe fallback so the user always gets physical screens back
+            rc = SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+            std::fprintf(stderr, "[aether-vdd] Restore physical monitors (TOPOLOGY_EXTEND fallback) -> rc=%ld\n", rc);
+        }
+        g_physical_blanked = false;
+        g_saved_display_paths.clear();
+        g_saved_display_modes.clear();
+        return (rc == ERROR_SUCCESS) ? 0 : -static_cast<int32_t>(rc);
+    }
+
+    // Blank physical monitors ONLY while SudoVDA virtual display is active
+    if (!g_vdd_attached) {
+        std::fprintf(stderr, "[aether-vdd] Refusing to blank physical monitors: VDD not attached\n");
+        return -1;
+    }
+    if (g_physical_blanked) {
+        return 0;
+    }
+
+    UINT32 path_cnt = 0;
+    UINT32 mode_cnt = 0;
+    LONG qrc = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_cnt, &mode_cnt);
+    if (qrc != ERROR_SUCCESS || path_cnt == 0) {
+        std::fprintf(stderr, "[aether-vdd] GetDisplayConfigBufferSizes failed: %ld\n", qrc);
+        return -2;
+    }
+
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_cnt);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_cnt);
+    qrc = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_cnt, paths.data(), &mode_cnt, modes.data(), nullptr);
+    if (qrc != ERROR_SUCCESS) {
+        std::fprintf(stderr, "[aether-vdd] QueryDisplayConfig failed: %ld\n", qrc);
+        return -3;
+    }
+    paths.resize(path_cnt);
+    modes.resize(mode_cnt);
+
+    // Find the active SudoVDA virtual display path
+    int vdd_idx = -1;
+    for (UINT32 i = 0; i < path_cnt; ++i) {
+        const auto& p = paths[i];
+        if (p.targetInfo.id == g_vdd_out.TargetId &&
+            p.targetInfo.adapterId.LowPart == g_vdd_out.AdapterLuid.LowPart &&
+            p.targetInfo.adapterId.HighPart == g_vdd_out.AdapterLuid.HighPart) {
+            vdd_idx = static_cast<int>(i);
+            break;
+        }
+    }
+    if (vdd_idx < 0) {
+        std::fprintf(stderr, "[aether-vdd] Refusing to blank physical monitors: VDD path not found in active topology\n");
+        return -4;
+    }
+    if (path_cnt == 1) {
+        // Already VDD-only
+        g_physical_blanked = true;
+        return 0;
+    }
+
+    // Snapshot original topology before disabling physical monitors
+    g_saved_display_paths = paths;
+    g_saved_display_modes = modes;
+
+    // Build VDD-only topology and anchor its source position to (0, 0) as primary
+    std::vector<DISPLAYCONFIG_PATH_INFO> blank_paths = paths;
+    std::vector<DISPLAYCONFIG_MODE_INFO> blank_modes = modes;
+    for (UINT32 i = 0; i < path_cnt; ++i) {
+        if (static_cast<int>(i) == vdd_idx) {
+            blank_paths[i].flags |= DISPLAYCONFIG_PATH_ACTIVE;
+            const UINT32 sm_idx = blank_paths[i].sourceInfo.modeInfoIdx;
+            if (sm_idx != DISPLAYCONFIG_PATH_MODE_IDX_INVALID && sm_idx < blank_modes.size() &&
+                blank_modes[sm_idx].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
+                blank_modes[sm_idx].sourceMode.position.x = 0;
+                blank_modes[sm_idx].sourceMode.position.y = 0;
+            }
+        } else {
+            blank_paths[i].flags &= ~DISPLAYCONFIG_PATH_ACTIVE;
+        }
+    }
+
+    // Do NOT pass SDC_SAVE_TO_DATABASE so a hard reboot always restores physical monitors
+    LONG arc = SetDisplayConfig(
+        static_cast<UINT32>(blank_paths.size()),
+        blank_paths.data(),
+        static_cast<UINT32>(blank_modes.size()),
+        blank_modes.data(),
+        SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_VIRTUAL_MODE_AWARE
+    );
+    if (arc != ERROR_SUCCESS) {
+        std::fprintf(stderr, "[aether-vdd] SetDisplayConfig(blank physical monitors) failed: %ld\n", arc);
+        g_saved_display_paths.clear();
+        g_saved_display_modes.clear();
+        return -static_cast<int32_t>(arc);
+    }
+
+    g_physical_blanked = true;
+    std::fprintf(stderr, "[aether-vdd] Privacy mode ON: blanked %u physical monitor(s), VDD active only\n", path_cnt - 1);
     return 0;
 }
 

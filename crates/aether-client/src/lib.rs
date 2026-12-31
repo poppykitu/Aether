@@ -99,6 +99,7 @@ pub fn build_client_capabilities(
         use_vdd: cfg.use_vdd,
         max_bitrate_kbps: None,
         encode_scale_pct: None,
+        privacy_blank_monitors: None,
     }
 }
 

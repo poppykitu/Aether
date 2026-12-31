@@ -2,6 +2,7 @@ use crate::abr::AbrController;
 use crate::capture::{acquire_with_recovery, AcquireOutcome, CaptureSource, RecoveryPolicy};
 use crate::ipc::HostEventSink;
 use crate::permissions::PermissionGate;
+use crate::prewarm::{PrewarmCoordinator, PrewarmSpec};
 use crate::security::{LanPinGate, PinVerifyResult};
 use crate::signaling::{PendingAuthMap, PendingSessionAuth};
 use crate::win_backend::{WinInputSink, WinVirtualDisplay};
@@ -15,8 +16,8 @@ use aether_proto::{
     PacketHeader, PacketType, ReliableControlChannel, Route, TransportCipher, VideoCodec,
 };
 use aether_win_native::{
-    clipboard_set_text, AetherCodec, AetherDisplaySpec, AudioLoopback, AudioPlayer, DxgiCapture,
-    InputInjector, TabletModeGuard, VideoEncoder,
+    clipboard_set_text, AetherCodec, AudioLoopback, AudioPlayer, DxgiCapture, InputInjector,
+    TabletModeGuard, VideoEncoder,
 };
 use std::net::SocketAddr;
 use std::sync::{
@@ -34,6 +35,7 @@ const MAX_CHUNK_PAYLOAD: usize = MAX_DATA_SHARDS * MAX_SHARD_BYTES - 4;
 
 pub struct EstablishedSession {
     pub session_id: u32,
+    pub from_device_id: String,
     pub peer: SocketAddr,
     pub cipher: Arc<TransportCipher>,
     pub client_caps: DecoderCapabilities,
@@ -167,8 +169,9 @@ pub async fn perform_host_handshake(
         .lock()
         .ok()
         .and_then(|mut map| map.remove(&session_id));
-    let permissions = match auth {
+    let (permissions, from_device_id) = match auth {
         Some(PendingSessionAuth {
+            from_device_id,
             permissions,
             expected_pubkey,
         }) => {
@@ -180,7 +183,7 @@ pub async fn perform_host_handshake(
                     return Ok(HandshakeOutcome::Failed);
                 }
             }
-            permissions
+            (permissions, from_device_id)
         }
         None => {
             let provided_pin = extract_pin_from_ready_tag(&fin_decrypted);
@@ -191,7 +194,7 @@ pub async fn perform_host_handshake(
             match verdict {
                 PinVerifyResult::Allowed => {
                     info!("Direct LAN PIN verified for {peer}: granting VIEW_STREAM");
-                    ClientPermissions::VIEW_STREAM
+                    (ClientPermissions::VIEW_STREAM, String::new())
                 }
                 PinVerifyResult::Disabled => {
                     warn!("Rejecting direct LAN connection from {peer}: direct LAN disabled");
@@ -216,6 +219,7 @@ pub async fn perform_host_handshake(
     info!("Noise_XX session established with {peer} (session={session_id}, perms={permissions:?})");
     Ok(HandshakeOutcome::Established(EstablishedSession {
         session_id,
+        from_device_id,
         peer,
         cipher: Arc::new(cipher),
         client_caps,
@@ -238,13 +242,13 @@ fn detect_host_codecs() -> Vec<VideoCodec> {
     codecs
 }
 
-struct DxgiCaptureSource {
+pub(crate) struct DxgiCaptureSource {
     output_idx: u32,
     inner: Option<DxgiCapture>,
 }
 
 impl DxgiCaptureSource {
-    fn new(output_idx: u32) -> Option<Self> {
+    pub(crate) fn new(output_idx: u32) -> Option<Self> {
         DxgiCapture::new(output_idx).map(|inner| Self {
             output_idx,
             inner: Some(inner),
@@ -288,16 +292,16 @@ impl CaptureSource for DxgiCaptureSource {
 
 impl DxgiCaptureSource {
     fn try_rebind(&mut self) -> bool {
-        self.inner
-            .as_mut()
-            .is_some_and(|cap| cap.rebind().is_ok())
+        self.inner.as_mut().is_some_and(|cap| cap.rebind().is_ok())
     }
 
-    fn repeat_last_frame(&mut self) -> Option<(*mut std::ffi::c_void, *mut std::ffi::c_void, u32, u32)> {
+    fn repeat_last_frame(
+        &mut self,
+    ) -> Option<(*mut std::ffi::c_void, *mut std::ffi::c_void, u32, u32)> {
         self.inner.as_mut().and_then(|cap| cap.repeat_last_frame())
     }
 
-    fn desktop_rect(&self) -> Option<(i32, i32, i32, i32)> {
+    pub(crate) fn desktop_rect(&self) -> Option<(i32, i32, i32, i32)> {
         self.inner.as_ref().and_then(|cap| cap.desktop_rect())
     }
 
@@ -313,6 +317,7 @@ pub async fn run_session(
     sock: Arc<UdpSocket>,
     injector: Arc<InputInjector>,
     sess: EstablishedSession,
+    prewarm: &PrewarmCoordinator,
     stun_bcast_tx: &broadcast::Sender<Vec<u8>>,
     disconnect_session_id: &AtomicU32,
     active_session_id: &AtomicU32,
@@ -321,70 +326,146 @@ pub async fn run_session(
     sink: &HostEventSink,
     buf: &mut [u8],
 ) -> Option<(Vec<u8>, SocketAddr)> {
+    // Mark the session active immediately so any background UDP hole-punch spray stops right away.
+    active_session_id.store(sess.session_id, Ordering::SeqCst);
+
+    let start = Instant::now();
+    let last_client_rx_ms = Arc::new(AtomicU64::new(0));
+    let latest_video_proc_us = Arc::new(AtomicU32::new(0));
+
+    // Spawn the dedicated UDP receive task BEFORE VDD attach / monitor blanking / DXGI init
+    // so client keepalive Ping -> Pong replies immediately (<1ms) during Windows display changes.
+    let rx_stop = Arc::new(AtomicBool::new(false));
+    let (rx_tx, mut rx_rx) = mpsc::channel::<(Vec<u8>, SocketAddr)>(64);
+    let rx_task = {
+        let rx_sock = Arc::clone(&sock);
+        let rx_stop_flag = Arc::clone(&rx_stop);
+        let rx_stun_tx = stun_bcast_tx.clone();
+        let rx_video_proc_us = Arc::clone(&latest_video_proc_us);
+        let rx_last_ms = Arc::clone(&last_client_rx_ms);
+        let rx_session_id = sess.session_id;
+        tokio::spawn(async move {
+            let mut rbuf = vec![0u8; 65536];
+            while !rx_stop_flag.load(Ordering::Relaxed) {
+                let recv_res =
+                    tokio::time::timeout(Duration::from_millis(50), rx_sock.recv_from(&mut rbuf))
+                        .await;
+                let Ok(Ok((ilen, src_addr))) = recv_res else {
+                    continue;
+                };
+                if is_stun_binding_response(&rbuf[..ilen]) {
+                    let _ = rx_stun_tx.send(rbuf[..ilen].to_vec());
+                    continue;
+                }
+                if let Ok((ihdr, _)) = PacketHeader::decode(&rbuf[..ilen]) {
+                    if ihdr.session_id == rx_session_id {
+                        rx_last_ms.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+                        if ihdr.packet_type == PacketType::Ping {
+                            let proc_us = rx_video_proc_us.load(Ordering::Relaxed);
+                            let pong = encode_packet(
+                                &PacketHeader::new(PacketType::Pong, rx_session_id, ihdr.sequence),
+                                &proc_us.to_le_bytes(),
+                            );
+                            let _ = rx_sock.send_to(&pong, src_addr).await;
+                            continue;
+                        }
+                    }
+                }
+                let _ = rx_tx.try_send((rbuf[..ilen].to_vec(), src_addr));
+            }
+        })
+    };
+
     let cfg_snapshot = host_config.read().map(|c| c.clone()).unwrap_or_default();
     let gate = PermissionGate::new(sess.permissions);
     let input_sink = WinInputSink::new(Arc::clone(&injector));
-    let vdd = WinVirtualDisplay::new();
+    let target_spec = PrewarmSpec::from_caps(&sess.client_caps, &cfg_snapshot);
+    // Remember this client's display spec so subsequent IncomingConnect events pre-warm
+    // the exact VDD + DXGI pipeline while UDP punching is still running.
+    prewarm.remember_client_spec(&sess.from_device_id, target_spec);
 
-    let (output_idx, vdd_attached) = if sess.client_caps.use_vdd {
-        let vdd_spec = AetherDisplaySpec {
-            width: sess.client_caps.max_width.clamp(640, 3840),
-            height: sess.client_caps.max_height.clamp(480, 2160),
-            refresh_num: sess.client_caps.max_fps.clamp(30, 240),
-            refresh_den: 1,
-            hdr: sess.client_caps.supports_hdr,
+    let (vdd, output_idx, vdd_attached, monitors_blanked, _tablet_mode_guard, mut capture) =
+        if let Some(warm) = prewarm.take_for_session(sess.session_id, target_spec).await {
+            (
+                warm.vdd,
+                warm.output_idx,
+                warm.vdd_attached,
+                warm.monitors_blanked,
+                warm.tablet_mode_guard,
+                warm.capture,
+            )
+        } else {
+            let vdd = WinVirtualDisplay::new();
+            let (output_idx, vdd_attached) = if sess.client_caps.use_vdd {
+                let vdd_spec = target_spec.display_spec();
+                match vdd.attach_spec(&vdd_spec, &injector) {
+                    Some(idx) => (idx, true),
+                    None => (cfg_snapshot.stream_settings.output_index, false),
+                }
+            } else {
+                injector.reset_display_rect();
+                info!(
+                    "Client disabled VDD (use_vdd=false); using display {}",
+                    cfg_snapshot.stream_settings.output_index
+                );
+                (cfg_snapshot.stream_settings.output_index, false)
+            };
+
+            let mut monitors_blanked = false;
+            let want_privacy_blank = sess
+                .client_caps
+                .privacy_blank_monitors
+                .unwrap_or(cfg_snapshot.stream_settings.privacy_blank_monitors);
+            if vdd_attached && want_privacy_blank {
+                match vdd.set_physical_monitors_enabled(false) {
+                    Ok(()) => {
+                        monitors_blanked = true;
+                        info!(
+                            "Privacy mode enabled: physical monitors blanked while VDD is active"
+                        );
+                    }
+                    Err(e) => {
+                        warn!("Privacy mode failed to blank physical monitors: {e}");
+                    }
+                }
+            }
+
+            let tablet_mode_guard = if cfg_snapshot.stream_settings.auto_tablet_mode {
+                let guard = TabletModeGuard::acquire();
+                if guard.is_active() {
+                    info!("Auto Tablet Mode enabled (registry backup saved; will restore on disconnect)");
+                }
+                Some(guard)
+            } else {
+                None
+            };
+
+            let Some(capture) = DxgiCaptureSource::new(output_idx) else {
+                active_session_id.store(0, Ordering::SeqCst);
+                rx_stop.store(true, Ordering::Relaxed);
+                let _ = rx_task.await;
+                if monitors_blanked {
+                    let _ = vdd.set_physical_monitors_enabled(true);
+                }
+                warn!("DXGI Desktop Duplication unavailable (output_idx={output_idx})");
+                return None;
+            };
+            if !vdd_attached {
+                if let Some((l, t, r, b)) = capture.desktop_rect() {
+                    injector.set_display_rect(l, t, r, b);
+                    info!("Mouse absolute rect mapped to captured display {output_idx}: ({l},{t}) -> ({r},{b})");
+                }
+            }
+            (
+                vdd,
+                output_idx,
+                vdd_attached,
+                monitors_blanked,
+                tablet_mode_guard,
+                capture,
+            )
         };
-        match vdd.attach_spec(&vdd_spec, &injector) {
-            Some(idx) => (idx, true),
-            None => (cfg_snapshot.stream_settings.output_index, false),
-        }
-    } else {
-        injector.reset_display_rect();
-        info!(
-            "Client disabled VDD (use_vdd=false); using display {}",
-            cfg_snapshot.stream_settings.output_index
-        );
-        (cfg_snapshot.stream_settings.output_index, false)
-    };
-
-    let mut monitors_blanked = false;
-    if vdd_attached && cfg_snapshot.stream_settings.privacy_blank_monitors {
-        match vdd.set_physical_monitors_enabled(false) {
-            Ok(()) => {
-                monitors_blanked = true;
-                info!("Privacy mode enabled: physical monitors blanked while VDD is active");
-            }
-            Err(e) => {
-                warn!("Privacy mode failed to blank physical monitors: {e}");
-            }
-        }
-    }
-
-    let _tablet_mode_guard = if cfg_snapshot.stream_settings.auto_tablet_mode {
-        let guard = TabletModeGuard::acquire();
-        if guard.is_active() {
-            info!("Auto Tablet Mode enabled (registry backup saved; will restore on disconnect)");
-        }
-        Some(guard)
-    } else {
-        None
-    };
-
-    let Some(mut capture) = DxgiCaptureSource::new(output_idx) else {
-        if monitors_blanked {
-            let _ = vdd.set_physical_monitors_enabled(true);
-        }
-        warn!("DXGI Desktop Duplication unavailable (output_idx={output_idx})");
-        return None;
-    };
-    if !vdd_attached {
-        if let Some((l, t, r, b)) = capture.desktop_rect() {
-            injector.set_display_rect(l, t, r, b);
-            info!("Mouse absolute rect mapped to captured display {output_idx}: ({l},{t}) -> ({r},{b})");
-        }
-    }
-    active_session_id.store(sess.session_id, Ordering::SeqCst);
-    info!("DXGI capture initialized on output_idx={output_idx}");
+    info!("DXGI capture initialized on output_idx={output_idx} (vdd_attached={vdd_attached})");
     sink(HostEvent::SessionStarted {
         session_id: sess.session_id,
         peer: sess.peer.to_string(),
@@ -412,7 +493,6 @@ pub async fn run_session(
     let stat_net_us_atomic = Arc::new(AtomicU64::new(0));
     let latest_loss_ppm = Arc::new(AtomicU32::new(0));
     let latest_rtt_us = Arc::new(AtomicU32::new(0));
-    let latest_video_proc_us = Arc::new(AtomicU32::new(0));
     let (video_tx, video_rx) = mpsc::channel::<(u32, bool, Vec<u8>)>(8);
     let video_tx_task = spawn_video_tx_task(
         Arc::clone(&sock),
@@ -456,56 +536,11 @@ pub async fn run_session(
     let mut encoder_device_key: Option<(usize, u32, u32)> = None;
     let mut encoded_buf = vec![0u8; 2 * 1024 * 1024];
     let mut frame_seq = 1u32;
-    let start = Instant::now();
-    let mut next_frame_deadline = start;
-    let last_client_rx_ms = Arc::new(AtomicU64::new(0));
-    let mut last_encoded_instant = start;
+    let mut next_frame_deadline = Instant::now();
+    let mut last_encoded_instant = next_frame_deadline;
     let mut last_cursor_gen = 0u64;
-
-    // Dedicated UDP receive task so Ping -> Pong replies immediately (<1ms)
-    // without waiting inside DXGI acquire_frame() or hardware video encoding.
-    let rx_stop = Arc::new(AtomicBool::new(false));
-    let (rx_tx, mut rx_rx) = mpsc::channel::<(Vec<u8>, SocketAddr)>(64);
-    let rx_task = {
-        let rx_sock = Arc::clone(&sock);
-        let rx_stop_flag = Arc::clone(&rx_stop);
-        let rx_stun_tx = stun_bcast_tx.clone();
-        let rx_video_proc_us = Arc::clone(&latest_video_proc_us);
-        let rx_last_ms = Arc::clone(&last_client_rx_ms);
-        let rx_session_id = sess.session_id;
-        tokio::spawn(async move {
-            let mut rbuf = vec![0u8; 65536];
-            while !rx_stop_flag.load(Ordering::Relaxed) {
-                let recv_res = tokio::time::timeout(
-                    Duration::from_millis(50),
-                    rx_sock.recv_from(&mut rbuf),
-                )
-                .await;
-                let Ok(Ok((ilen, src_addr))) = recv_res else {
-                    continue;
-                };
-                if is_stun_binding_response(&rbuf[..ilen]) {
-                    let _ = rx_stun_tx.send(rbuf[..ilen].to_vec());
-                    continue;
-                }
-                if let Ok((ihdr, _)) = PacketHeader::decode(&rbuf[..ilen]) {
-                    if ihdr.session_id == rx_session_id {
-                        rx_last_ms.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
-                        if ihdr.packet_type == PacketType::Ping {
-                            let proc_us = rx_video_proc_us.load(Ordering::Relaxed);
-                            let pong = encode_packet(
-                                &PacketHeader::new(PacketType::Pong, rx_session_id, ihdr.sequence),
-                                &proc_us.to_le_bytes(),
-                            );
-                            let _ = rx_sock.send_to(&pong, src_addr).await;
-                            continue;
-                        }
-                    }
-                }
-                let _ = rx_tx.try_send((rbuf[..ilen].to_vec(), src_addr));
-            }
-        })
-    };
+    // Give the session a fresh keepalive baseline after VDD / DXGI initialization completes.
+    last_client_rx_ms.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
     let mut abr = AbrController::new(initial_kbps, effective_min_kbps, effective_max_kbps);
     let mut ctrl_chan = ReliableControlChannel::new(Duration::from_millis(150));
     let mut mic_decoder = OpusAudioDecoder::new().ok();
@@ -625,8 +660,12 @@ pub async fn run_session(
                         Err(_) => {
                             encoder = None;
                             encoder_device_key = None;
-                            acquire_with_recovery(&mut capture, acq_timeout_ms, RecoveryPolicy::default())
-                                .await
+                            acquire_with_recovery(
+                                &mut capture,
+                                acq_timeout_ms,
+                                RecoveryPolicy::default(),
+                            )
+                            .await
                         }
                     }
                 } else {
@@ -688,7 +727,11 @@ pub async fn run_session(
                 encoder_device_key = Some(dev_key);
             }
             if encoder.is_none() {
-                let scale_pct = sess.client_caps.encode_scale_pct.unwrap_or(100).clamp(50, 100);
+                let scale_pct = sess
+                    .client_caps
+                    .encode_scale_pct
+                    .unwrap_or(100)
+                    .clamp(50, 100);
                 let enc_w = if scale_pct < 100 {
                     ((w * scale_pct) / 100).clamp(320, w) & !1
                 } else {

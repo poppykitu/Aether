@@ -1,6 +1,14 @@
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
+
+/// TTL for cached secondary STUN DNS resolutions so repeat connects avoid DNS stalls.
+const STUN_DNS_CACHE_TTL: Duration = Duration::from_secs(300);
+
+type StunDnsCacheEntry = (Instant, Vec<SocketAddr>);
+static STUN_DNS_CACHE: OnceLock<Mutex<Option<StunDnsCacheEntry>>> = OnceLock::new();
 
 /// Minimal RFC 5389 STUN Binding Request / Response parser so Aether has zero heavy dependencies
 /// and can query either public STUN servers or Aether's own GCP signaling/STUN endpoint.
@@ -46,25 +54,63 @@ impl PeerNetworkProfile {
             .iter()
             .filter(|c| c.kind == CandidateKind::ServerReflexive)
             .collect();
-        let (public_ip, port_1, port_2, delta, nat_type) = match (srflx.first(), srflx.get(1)) {
-            (Some(c1), Some(c2)) => {
-                let p1 = c1.addr.port();
-                let p2 = c2.addr.port();
-                let d = p2 as i32 - p1 as i32;
-                let nt = if p1 == p2 && c1.addr.ip() == c2.addr.ip() {
-                    NatType::Cone
+        let (public_ip, port_1, port_2, delta, nat_type) = match srflx.len() {
+            n if n >= 2 => {
+                let first = srflx[0];
+                let last = srflx[n - 1];
+                let prev = srflx[n - 2];
+                let all_same = srflx.iter().all(|c| c.addr == first.addr);
+                if all_same {
+                    (
+                        Some(first.addr.ip()),
+                        Some(first.addr.port()),
+                        Some(last.addr.port()),
+                        0,
+                        NatType::Cone,
+                    )
                 } else {
-                    NatType::Symmetric
-                };
-                (Some(c1.addr.ip()), Some(p1), Some(p2), d, nt)
+                    let p_prev = prev.addr.port();
+                    let p_last = last.addr.port();
+                    let raw_delta = p_last as i32 - p_prev as i32;
+                    // When 3+ STUN responses arrive, prefer the step between two responses
+                    // with the smallest non-zero magnitude (filters out concurrent background noise).
+                    let mut best_delta = raw_delta;
+                    if n >= 3 {
+                        let d1 = srflx[1].addr.port() as i32 - srflx[0].addr.port() as i32;
+                        let d2 = srflx[2].addr.port() as i32 - srflx[1].addr.port() as i32;
+                        if d1 != 0 && d2 != 0 && d1.signum() == d2.signum() {
+                            best_delta = if d1.abs() <= d2.abs() { d1 } else { d2 };
+                        } else if d1 != 0 && d1.abs() <= 64 {
+                            best_delta = d1;
+                        } else if d2 != 0 && d2.abs() <= 64 {
+                            best_delta = d2;
+                        }
+                    }
+                    let same_ip = srflx.iter().all(|c| c.addr.ip() == last.addr.ip());
+                    let ip = if same_ip {
+                        last.addr.ip()
+                    } else {
+                        first.addr.ip()
+                    };
+                    (
+                        Some(ip),
+                        Some(p_prev),
+                        Some(p_last),
+                        best_delta,
+                        NatType::Symmetric,
+                    )
+                }
             }
-            (Some(c1), None) => (
-                Some(c1.addr.ip()),
-                Some(c1.addr.port()),
-                None,
-                0,
-                NatType::Unknown,
-            ),
+            1 => {
+                let c1 = srflx[0];
+                (
+                    Some(c1.addr.ip()),
+                    Some(c1.addr.port()),
+                    None,
+                    0,
+                    NatType::Unknown,
+                )
+            }
             _ => (None, None, None, 0, NatType::Unknown),
         };
         Self {
@@ -109,37 +155,59 @@ pub async fn default_stun_servers(primary: SocketAddr) -> Vec<SocketAddr> {
             return servers;
         }
     }
-    let (google_res, cf_res) = tokio::join!(
-        tokio::time::timeout(
-            std::time::Duration::from_millis(500),
-            tokio::net::lookup_host("stun.l.google.com:19302"),
-        ),
-        tokio::time::timeout(
-            std::time::Duration::from_millis(500),
-            tokio::net::lookup_host("stun.cloudflare.com:3478"),
-        ),
-    );
-    for res in [google_res, cf_res] {
-        if let Ok(Ok(addrs)) = res {
-            for addr in addrs {
-                if addr.is_ipv4() && addr.ip() != primary.ip() && !servers.contains(&addr) {
-                    servers.push(addr);
-                    if servers.len() >= 3 {
-                        return servers;
+    let cache = STUN_DNS_CACHE.get_or_init(|| Mutex::new(None));
+    let cached_secondaries = cache.lock().ok().and_then(|g| {
+        g.as_ref()
+            .and_then(|(ts, addrs)| (ts.elapsed() < STUN_DNS_CACHE_TTL).then(|| addrs.clone()))
+    });
+
+    let resolved_secondaries = if let Some(addrs) = cached_secondaries {
+        addrs
+    } else {
+        let mut found = Vec::new();
+        let (google_res, cf_res) = tokio::join!(
+            tokio::time::timeout(
+                Duration::from_millis(250),
+                tokio::net::lookup_host("stun.l.google.com:19302"),
+            ),
+            tokio::time::timeout(
+                Duration::from_millis(250),
+                tokio::net::lookup_host("stun.cloudflare.com:3478"),
+            ),
+        );
+        for res in [google_res, cf_res] {
+            if let Ok(Ok(addrs)) = res {
+                for addr in addrs {
+                    if addr.is_ipv4() && !found.contains(&addr) {
+                        found.push(addr);
+                        break;
                     }
-                    break;
                 }
             }
         }
-    }
-    if servers.len() < 2 {
-        // Fallback well-known IPv4 STUN endpoints if DNS is unavailable
-        for fallback in ["74.125.250.129:19302", "162.159.207.0:3478"] {
-            if let Ok(addr) = fallback.parse::<SocketAddr>() {
-                if addr.ip() != primary.ip() && !servers.contains(&addr) {
-                    servers.push(addr);
-                    break;
+        if found.len() < 2 {
+            // Fallback well-known IPv4 STUN endpoints if DNS is slow or unavailable
+            for fallback in ["74.125.250.129:19302", "162.159.207.0:3478"] {
+                if let Ok(addr) = fallback.parse::<SocketAddr>() {
+                    if !found.contains(&addr) {
+                        found.push(addr);
+                    }
                 }
+            }
+        }
+        if !found.is_empty() {
+            if let Ok(mut g) = cache.lock() {
+                *g = Some((Instant::now(), found.clone()));
+            }
+        }
+        found
+    };
+
+    for addr in resolved_secondaries {
+        if addr.ip() != primary.ip() && !servers.contains(&addr) {
+            servers.push(addr);
+            if servers.len() >= 3 {
+                return servers;
             }
         }
     }
@@ -189,12 +257,12 @@ pub async fn query_stun_multi_with_rx(
         }
     }
 
-    let mut results = Vec::new();
+    let mut results: Vec<(usize, SocketAddr, SocketAddr)> = Vec::new();
     if pending.is_empty() {
-        return results;
+        return Vec::new();
     }
 
-    let mut deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(900);
+    let mut deadline = tokio::time::Instant::now() + Duration::from_millis(550);
     let mut buf = [0u8; 512];
     while results.len() < pending.len() {
         let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -213,26 +281,23 @@ pub async fn query_stun_multi_with_rx(
             }
         };
         if let Some(pkt) = pkt_bytes {
-            for (srv, tx_id) in &pending {
-                if results
-                    .iter()
-                    .any(|(s, _): &(SocketAddr, SocketAddr)| s == srv)
-                {
+            for (send_idx, (srv, tx_id)) in pending.iter().enumerate() {
+                if results.iter().any(|(i, _, _)| *i == send_idx) {
                     continue;
                 }
                 if let Ok(mapped) = parse_stun_binding_response(&pkt, tx_id) {
                     tracing::info!(
-                        "[STUN] {} -> XOR-MAPPED-ADDRESS {} ({}ms)",
+                        "[STUN] {} (idx={}) -> XOR-MAPPED-ADDRESS {} ({}ms)",
                         srv,
+                        send_idx,
                         mapped,
                         started.elapsed().as_millis()
                     );
-                    results.push((*srv, mapped));
+                    results.push((send_idx, *srv, mapped));
                     // Once 2 servers reply (enough to classify Cone vs Symmetric + delta),
-                    // cap the remaining wait to 120ms so a slow 3rd server never stalls connect.
+                    // cap the remaining wait to 50ms so a slow 3rd server never stalls connect.
                     if results.len() == 2 {
-                        let early_cap =
-                            tokio::time::Instant::now() + std::time::Duration::from_millis(120);
+                        let early_cap = tokio::time::Instant::now() + Duration::from_millis(50);
                         if early_cap < deadline {
                             deadline = early_cap;
                         }
@@ -250,7 +315,12 @@ pub async fn query_stun_multi_with_rx(
             started.elapsed().as_millis()
         );
     }
+    // Preserve request send order so Symmetric NAT delta (port_2 - port_1) keeps the true sign.
+    results.sort_by_key(|(send_idx, _, _)| *send_idx);
     results
+        .into_iter()
+        .map(|(_, srv, mapped)| (srv, mapped))
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

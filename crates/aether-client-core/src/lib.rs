@@ -232,6 +232,8 @@ pub async fn perform_client_handshake(
     let m1 = hs.write_message(&serde_json::to_vec(params.caps)?)?;
     let mut buf = vec![0u8; 65536];
 
+    const RETRY_TIMEOUTS_MS: [u64; 5] = [150, 250, 450, 800, 1200];
+    let mut attempt = 0usize;
     let neg_bytes = loop {
         if should_abort() {
             return Ok(None);
@@ -242,7 +244,9 @@ pub async fn perform_client_handshake(
         );
         sock.send_to(&init_pkt, params.host_addr).await?;
 
-        let deadline = Instant::now() + Duration::from_millis(1200);
+        let wait_ms = RETRY_TIMEOUTS_MS[attempt.min(RETRY_TIMEOUTS_MS.len() - 1)];
+        attempt = attempt.saturating_add(1);
+        let deadline = Instant::now() + Duration::from_millis(wait_ms);
         let resp_opt = loop {
             let rem = deadline.saturating_duration_since(Instant::now());
             if rem.is_zero() {

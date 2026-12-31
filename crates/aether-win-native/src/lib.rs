@@ -522,7 +522,9 @@ impl AudioPlayer {
 /// Returns active Windows WASAPI render devices as JSON string.
 pub fn list_render_devices_json() -> Option<String> {
     let mut buf = vec![0u8; 16 * 1024];
-    let len = unsafe { aether_audio_list_render_devices(buf.as_mut_ptr() as *mut c_char, buf.len() as u32) };
+    let len = unsafe {
+        aether_audio_list_render_devices(buf.as_mut_ptr() as *mut c_char, buf.len() as u32)
+    };
     if len <= 0 {
         return None;
     }

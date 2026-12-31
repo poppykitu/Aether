@@ -105,6 +105,7 @@ mod tests {
             use_vdd: true,
             max_bitrate_kbps: None,
             encode_scale_pct: None,
+            privacy_blank_monitors: None,
         };
         let neg1 = negotiate_stream_config(&av1_client, &host_codecs, true, false, 40_000);
         assert_eq!(neg1.codec, VideoCodec::Av1);
@@ -122,6 +123,7 @@ mod tests {
             use_vdd: true,
             max_bitrate_kbps: None,
             encode_scale_pct: None,
+            privacy_blank_monitors: None,
         };
         let neg2 = negotiate_stream_config(&desktop_client, &host_codecs, true, true, 80_000);
         assert_eq!(neg2.codec, VideoCodec::Hevc);
@@ -138,6 +140,7 @@ mod tests {
             use_vdd: true,
             max_bitrate_kbps: None,
             encode_scale_pct: None,
+            privacy_blank_monitors: None,
         };
         let neg3 = negotiate_stream_config(&legacy_client, &host_codecs, true, false, 20_000);
         assert_eq!(neg3.codec, VideoCodec::H264);

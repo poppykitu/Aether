@@ -149,6 +149,13 @@ import kotlin.math.roundToInt
  */
 class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, AetherNative.FrameCallback {
     private var codec: MediaCodec? = null
+    private val prewarmLock = Any()
+    private var prewarmedCodec: MediaCodec? = null
+    private var prewarmedCodecId: Int = -1
+    private var prewarmedWidth: Int = 0
+    private var prewarmedHeight: Int = 0
+    private var prewarmedSurface: Surface? = null
+    private var prewarmGen: Long = 0L
     private var surface: Surface? = null
     private lateinit var rootLayout: FrameLayout
     private lateinit var surfaceView: SurfaceView
@@ -465,6 +472,7 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
             prev.vddScalePct != next.vddScalePct ||
             prev.vddResolution != next.vddResolution ||
             prev.useVdd != next.useVdd ||
+            prev.privacyBlankMonitors != next.privacyBlankMonitors ||
             prev.qualityPreset != next.qualityPreset ||
             prev.customBitrateMbps != next.customBitrateMbps
 
@@ -1230,6 +1238,48 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
                 selected = cfg.codecPref,
                 onSelect = { pendingStreamConfig = cfg.copy(codecPref = it) }
             )
+
+            // Privacy Blank Physical Monitors (requires VDD active)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = ComposeColor(0xFF1A1F2C),
+                border = BorderStroke(1.dp, ComposeColor.White.copy(alpha = 0.08f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            "Tắt màn hình thật (Riêng tư)",
+                            color = if (cfg.useVdd) AetherColors.TextPrimary else AetherColors.TextSecondary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            if (cfg.useVdd) {
+                                "Chỉ giữ màn hình ảo khi stream, tự bật lại khi ngắt kết nối."
+                            } else {
+                                "Cần bật màn hình ảo (VDD) để sử dụng."
+                            },
+                            color = AetherColors.TextSecondary,
+                            fontSize = 10.5.sp
+                        )
+                    }
+                    M3ExpressiveSwitch(
+                        checked = cfg.privacyBlankMonitors && cfg.useVdd,
+                        onCheckedChange = { enabled ->
+                            if (cfg.useVdd) {
+                                pendingStreamConfig = cfg.copy(privacyBlankMonitors = enabled)
+                            }
+                        }
+                    )
+                }
+            }
 
             // Trackpad & Virtual Cursor (applied immediately without reconnect)
             Text("Trackpad & Con trỏ", color = AetherColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
@@ -2268,11 +2318,19 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
         val (vddW, vddH) = computeTargetVddSize(cfg)
         val maxBitrateKbps = cfg.effectiveMaxBitrateKbps()
         val encodeScalePct = cfg.streamScale.percent.coerceIn(50, 100)
+        val privacyFlag = if (useVdd && cfg.privacyBlankMonitors) 1 else 0
         val capsJson = AetherNative.buildCapabilitiesJson(
             allowAv1, allowHevc, allowH264, hw.supports10Bit, false,
-            vddW, vddH, maxFps, useVdd, maxBitrateKbps, encodeScalePct
+            vddW, vddH, maxFps, useVdd, maxBitrateKbps, encodeScalePct, privacyFlag
         )
-        onLog("StartSession display=${dm.widthPixels}x${dm.heightPixels} vdd=$useVdd(${vddW}x${vddH} [${cfg.vddScalePct}%] -> encode ${encodeScalePct}% @${maxFps}fps, codec=${cfg.codecPref.label}, max=${maxBitrateKbps}kbps) target='$targetId'")
+        onLog("StartSession display=${dm.widthPixels}x${dm.heightPixels} vdd=$useVdd(${vddW}x${vddH} [${cfg.vddScalePct}%] -> encode ${encodeScalePct}% privacy=${cfg.privacyBlankMonitors} @${maxFps}fps, codec=${cfg.codecPref.label}, max=${maxBitrateKbps}kbps) target='$targetId'")
+
+        val predCodecId = when {
+            allowAv1 -> 0
+            allowHevc -> 1
+            else -> 2
+        }
+        prewarmMediaCodecAsync(predCodecId, vddW, vddH)
 
         streamThread = thread(name = "aether-stream") {
             val maxRetries = 3
@@ -2370,37 +2428,14 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
         }
     }
 
-    override fun onNegotiated(codecId: Int, width: Int, height: Int) {
-        activeCodecId = codecId
-        dropUntilIdr = false
-        runOnUiThread {
-            currentRttMs = -1f
-            currentVideoMs = -1f
-            currentJitterMs = 0f
-            currentLossPct = 0f
-            currentBitrateKbps = 0
-            latencyHistory = emptyList()
-            videoLatencyHistory = emptyList()
-            lossHistory = emptyList()
-        }
-        val (mime, label) = when (codecId) {
-            0 -> MediaFormat.MIMETYPE_VIDEO_AV1 to "AV1"
-            1 -> MediaFormat.MIMETYPE_VIDEO_HEVC to "HEVC"
-            else -> MediaFormat.MIMETYPE_VIDEO_AVC to "H.264"
-        }
-        activeCodecLabel = label
-        firstInputLogged = false
-        firstRenderLogged = false
-        nullCodecLogged = false
-        val targetSurface = surface
-        if (targetSurface == null || !targetSurface.isValid) {
-            onLog("ERROR: Surface is null or invalid in onNegotiated")
-            return
-        }
-        stopOutputThread()
-        stopAudioThread()
-        codec?.release()
-        codec = try {
+    private fun codecMimeAndLabel(codecId: Int): Pair<String, String> = when (codecId) {
+        0 -> MediaFormat.MIMETYPE_VIDEO_AV1 to "AV1"
+        1 -> MediaFormat.MIMETYPE_VIDEO_HEVC to "HEVC"
+        else -> MediaFormat.MIMETYPE_VIDEO_AVC to "H.264"
+    }
+
+    private fun createConfiguredCodec(mime: String, width: Int, height: Int, targetSurface: Surface): MediaCodec? {
+        return try {
             val format = MediaFormat.createVideoFormat(mime, width, height).apply {
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
                 setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
@@ -2441,8 +2476,111 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
                 null
             }
         }
+    }
+
+    private fun releasePrewarmedCodec() {
+        val stale = synchronized(prewarmLock) {
+            prewarmGen++
+            val c = prewarmedCodec
+            prewarmedCodec = null
+            prewarmedCodecId = -1
+            prewarmedWidth = 0
+            prewarmedHeight = 0
+            prewarmedSurface = null
+            c
+        }
+        if (stale != null) {
+            try { stale.stop() } catch (_: Throwable) {}
+            try { stale.release() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun prewarmMediaCodecAsync(codecId: Int, width: Int, height: Int) {
+        releasePrewarmedCodec()
+        val myGen = synchronized(prewarmLock) { prewarmGen }
+        val targetSurface = surface
+        if (targetSurface == null || !targetSurface.isValid) return
+        val (mime, label) = codecMimeAndLabel(codecId)
+        thread(name = "aether-codec-prewarm") {
+            val t0 = System.currentTimeMillis()
+            val built = createConfiguredCodec(mime, width, height, targetSurface) ?: return@thread
+            val kept = synchronized(prewarmLock) {
+                if (myGen == prewarmGen && !userDisconnected && surface === targetSurface && targetSurface.isValid) {
+                    prewarmedCodec = built
+                    prewarmedCodecId = codecId
+                    prewarmedWidth = width
+                    prewarmedHeight = height
+                    prewarmedSurface = targetSurface
+                    true
+                } else {
+                    false
+                }
+            }
+            if (kept) {
+                onLog("[PERF] MediaCodec prewarmed=$label ${width}x${height} in ${System.currentTimeMillis() - t0}ms")
+            } else {
+                try { built.stop() } catch (_: Throwable) {}
+                try { built.release() } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    override fun onNegotiated(codecId: Int, width: Int, height: Int) {
+        activeCodecId = codecId
+        dropUntilIdr = false
+        runOnUiThread {
+            currentRttMs = -1f
+            currentVideoMs = -1f
+            currentJitterMs = 0f
+            currentLossPct = 0f
+            currentBitrateKbps = 0
+            latencyHistory = emptyList()
+            videoLatencyHistory = emptyList()
+            lossHistory = emptyList()
+        }
+        val (mime, label) = codecMimeAndLabel(codecId)
+        activeCodecLabel = label
+        firstInputLogged = false
+        firstRenderLogged = false
+        nullCodecLogged = false
+        val targetSurface = surface
+        if (targetSurface == null || !targetSurface.isValid) {
+            onLog("ERROR: Surface is null or invalid in onNegotiated")
+            return
+        }
+        stopOutputThread()
+        stopAudioThread()
+        codec?.release()
+        val warm = synchronized(prewarmLock) {
+            prewarmGen++
+            val c = prewarmedCodec
+            val match = c != null
+                && prewarmedCodecId == codecId
+                && prewarmedWidth == width
+                && prewarmedHeight == height
+                && prewarmedSurface === targetSurface
+            prewarmedCodec = null
+            prewarmedCodecId = -1
+            prewarmedWidth = 0
+            prewarmedHeight = 0
+            prewarmedSurface = null
+            if (match) c else {
+                if (c != null) {
+                    try { c.stop() } catch (_: Throwable) {}
+                    try { c.release() } catch (_: Throwable) {}
+                }
+                null
+            }
+        }
+        codec = warm ?: createConfiguredCodec(mime, width, height, targetSurface)
         codec?.let { startOutputThread(it) }
-        onLog("MediaCodec ready=$label ${width}x${height}")
+        onLog(
+            if (warm != null) {
+                "[PERF] MediaCodec reused WARM=$label ${width}x${height} (0ms)"
+            } else {
+                "MediaCodec ready=$label ${width}x${height}"
+            }
+        )
         runOnUiThread {
             reconnectAttempt = 0
             reconnectFailed = false
@@ -2769,6 +2907,7 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
         vibrator?.cancel()
         mainHandler.removeCallbacksAndMessages(null)
         AetherNative.nativeStopSession()
+        releasePrewarmedCodec()
         try { codec?.stop() } catch (_: Throwable) {}
         try { codec?.release() } catch (_: Throwable) {}
         codec = null

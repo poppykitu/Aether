@@ -20,7 +20,11 @@ use base64::{
 use serde::Deserialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
+
+/// Close the desktop UI Realtime WebSocket after 60s without window focus (Free Tier friendly).
+pub const REALTIME_UNFOCUS_CLOSE_SECS: u64 = 60;
+const UI_REALTIME_HEARTBEAT_SECS: u64 = 25;
 
 pub fn build_invite_permissions(
     view: bool,
@@ -53,19 +57,62 @@ fn spawn_signal_io(
     handle: AppHandle,
     mut ws_tx: SignalSender,
     mut ws_rx: SignalReceiver,
-) -> mpsc::UnboundedSender<SignalMsg> {
+) -> (mpsc::UnboundedSender<SignalMsg>, watch::Sender<bool>) {
     let (tx, mut rx) = mpsc::unbounded_channel::<SignalMsg>();
+    let (cancel_tx, mut cancel_rx_writer) = watch::channel(false);
+    let mut cancel_rx_reader = cancel_tx.subscribe();
+    let mut heartbeat_tx = ws_tx.clone();
 
     tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            if ws_tx.send(&msg).await.is_err() {
-                break;
+        loop {
+            tokio::select! {
+                _ = cancel_rx_writer.changed() => {
+                    if *cancel_rx_writer.borrow() {
+                        ws_tx.close().await;
+                        break;
+                    }
+                }
+                maybe_msg = rx.recv() => {
+                    let Some(msg) = maybe_msg else {
+                        break;
+                    };
+                    if ws_tx.send(&msg).await.is_err() {
+                        break;
+                    }
+                }
             }
         }
     });
 
     tokio::spawn(async move {
-        while let Ok(msg) = ws_rx.recv().await {
+        let mut heartbeat =
+            tokio::time::interval(std::time::Duration::from_secs(UI_REALTIME_HEARTBEAT_SECS));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        heartbeat.tick().await;
+        let mut cancelled = false;
+        loop {
+            let msg = tokio::select! {
+                _ = cancel_rx_reader.changed() => {
+                    if *cancel_rx_reader.borrow() {
+                        cancelled = true;
+                        break;
+                    }
+                    continue;
+                }
+                _ = heartbeat.tick() => {
+                    if heartbeat_tx.ping().await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                res = ws_rx.recv_activity() => {
+                    match res {
+                        Ok(Some(m)) => m,
+                        Ok(None) => continue,
+                        Err(_) => break,
+                    }
+                }
+            };
             {
                 let mut st = app.inner.lock().await;
                 match msg {
@@ -138,10 +185,15 @@ fn spawn_signal_io(
             app.emit_state(&handle).await;
         }
 
+        if cancelled {
+            return;
+        }
+
         let should_reconnect = {
             let mut st = app.inner.lock().await;
             st.signal_tx = None;
-            if st.signed_in && st.saved_device_token.is_some() {
+            st.signal_cancel = None;
+            if st.signed_in && st.ui_focused && st.active_auth_token.is_some() {
                 st.log("Mất kết nối Signaling WebSocket — đang tự kết nối lại...");
                 true
             } else {
@@ -154,7 +206,7 @@ fn spawn_signal_io(
         }
     });
 
-    tx
+    (tx, cancel_tx)
 }
 
 fn spawn_signal_reconnect(app: AppState, handle: AppHandle) {
@@ -164,10 +216,14 @@ fn spawn_signal_reconnect(app: AppState, handle: AppHandle) {
             tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)).await;
             let params = {
                 let st = app.inner.lock().await;
-                if !st.signed_in || st.signal_tx.is_some() {
+                if !st.signed_in || !st.ui_focused || st.signal_tx.is_some() {
                     return;
                 }
-                let Some(tok) = st.saved_device_token.clone() else {
+                let Some(tok) = st
+                    .active_auth_token
+                    .clone()
+                    .or_else(|| st.saved_device_token.clone())
+                else {
                     return;
                 };
                 (
@@ -196,7 +252,7 @@ fn spawn_signal_reconnect(app: AppState, handle: AppHandle) {
                 Ok(()) => return,
                 Err(e) => {
                     let mut st = app.inner.lock().await;
-                    if !st.signed_in {
+                    if !st.signed_in || !st.ui_focused {
                         return;
                     }
                     st.log(format!(
@@ -207,6 +263,134 @@ fn spawn_signal_reconnect(app: AppState, handle: AppHandle) {
             backoff_secs = (backoff_secs * 2).min(15);
         }
     });
+}
+
+/// Manages focus-gated Supabase Realtime lifetime for the desktop UI client:
+/// - Focused & signed in: opens Realtime WS immediately (cancelling any pending close timer).
+/// - Unfocused / minimized to tray: schedules Realtime WS close after 60 seconds.
+pub async fn handle_window_focus(app: AppState, handle: AppHandle, focused: bool) {
+    let action = {
+        let mut st = app.inner.lock().await;
+        if st.ui_focused == focused {
+            return;
+        }
+        st.ui_focused = focused;
+        st.focus_gen = st.focus_gen.wrapping_add(1);
+        let my_gen = st.focus_gen;
+
+        if focused {
+            if st.signed_in && st.signal_tx.is_none() {
+                st.active_auth_token
+                    .clone()
+                    .or_else(|| st.saved_device_token.clone())
+                    .map(|tok| {
+                        (
+                            my_gen,
+                            st.signal_url.clone(),
+                            tok,
+                            st.device_id.clone(),
+                            st.device_name.clone(),
+                            st.auth_mode.clone(),
+                            st.user_email.clone(),
+                        )
+                    })
+            } else {
+                None
+            }
+        } else if st.signed_in && st.signal_tx.is_some() {
+            let app_timer = app.clone();
+            let handle_timer = handle.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(REALTIME_UNFOCUS_CLOSE_SECS))
+                    .await;
+                let closed = {
+                    let mut st = app_timer.inner.lock().await;
+                    if st.focus_gen == my_gen && !st.ui_focused && st.signal_tx.is_some() {
+                        st.close_ui_realtime(
+                            "Đã đóng Realtime sau 60s mất focus (tiết kiệm quota Free Tier)",
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if closed {
+                    app_timer.emit_state(&handle_timer).await;
+                }
+            });
+            None
+        } else {
+            None
+        }
+    };
+
+    if let Some((_my_gen, signal_url, tok, device_id, device_name, auth_mode, email)) = action {
+        if let Err(e) = connect_and_spawn_reader(
+            &app,
+            &handle,
+            &signal_url,
+            &tok,
+            &device_id,
+            &device_name,
+            &auth_mode,
+            email,
+            None,
+        )
+        .await
+        {
+            let mut st = app.inner.lock().await;
+            st.log(format!("Mở lại Realtime khi focus thất bại: {e}"));
+        }
+        app.emit_state(&handle).await;
+    }
+}
+
+async fn ensure_ui_signal_tx(
+    state: &AppState,
+    handle: &AppHandle,
+) -> Result<mpsc::UnboundedSender<SignalMsg>, String> {
+    let reconnect_params = {
+        let st = state.inner.lock().await;
+        if let Some(ref tx) = st.signal_tx {
+            return Ok(tx.clone());
+        }
+        if !st.signed_in {
+            return Err("Chưa đăng nhập Signaling".to_string());
+        }
+        let tok = st
+            .active_auth_token
+            .clone()
+            .or_else(|| st.saved_device_token.clone())
+            .ok_or_else(|| "Chưa đăng nhập Signaling".to_string())?;
+        (
+            st.signal_url.clone(),
+            tok,
+            st.device_id.clone(),
+            st.device_name.clone(),
+            st.auth_mode.clone(),
+            st.user_email.clone(),
+        )
+    };
+    let (signal_url, tok, device_id, device_name, auth_mode, email) = reconnect_params;
+    connect_and_spawn_reader(
+        state,
+        handle,
+        &signal_url,
+        &tok,
+        &device_id,
+        &device_name,
+        &auth_mode,
+        email,
+        None,
+    )
+    .await?;
+    state
+        .inner
+        .lock()
+        .await
+        .signal_tx
+        .clone()
+        .ok_or_else(|| "Chưa đăng nhập Signaling".to_string())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -237,13 +421,14 @@ pub async fn connect_and_spawn_reader(
     .map_err(|e| format!("Không thể kết nối máy chủ Signaling: {e}"))?;
 
     let (ws_tx, ws_rx) = client.into_split();
-    let tx = spawn_signal_io(app.clone(), handle.clone(), ws_tx, ws_rx);
+    let (tx, cancel_tx) = spawn_signal_io(app.clone(), handle.clone(), ws_tx, ws_rx);
 
     {
         let mut st = app.inner.lock().await;
         if let Some(cancel) = st.login_ws_cancel.take() {
             let _ = cancel.send(());
         }
+        st.close_ui_realtime("");
         st.login_qr = None;
         st.login_qr_loading = false;
         st.login_qr_error = None;
@@ -255,10 +440,37 @@ pub async fn connect_and_spawn_reader(
         st.device_id = device_id.to_string();
         st.device_name = device_name.to_string();
         st.devices = devices.clone();
+        st.active_auth_token = Some(auth_token.to_string());
         st.signal_tx = Some(tx);
+        st.signal_cancel = Some(cancel_tx);
         st.last_error = None;
         if let Some(tok) = persist_device_token {
             st.saved_device_token = Some(tok);
+        }
+        // If window lost focus while connecting, schedule auto-close after 60s.
+        if !st.ui_focused {
+            st.focus_gen = st.focus_gen.wrapping_add(1);
+            let my_gen = st.focus_gen;
+            let app_timer = app.clone();
+            let handle_timer = handle.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(REALTIME_UNFOCUS_CLOSE_SECS))
+                    .await;
+                let closed = {
+                    let mut st = app_timer.inner.lock().await;
+                    if st.focus_gen == my_gen && !st.ui_focused && st.signal_tx.is_some() {
+                        st.close_ui_realtime(
+                            "Đã đóng Realtime sau 60s mất focus (tiết kiệm quota Free Tier)",
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if closed {
+                    app_timer.emit_state(&handle_timer).await;
+                }
+            });
         }
         st.persist();
         if let Some(ev_rx) = st.ensure_host_process(auth_token) {
@@ -481,7 +693,7 @@ pub async fn start_login_qr(
                                     user_sub,
                                     devices,
                                 } => {
-                                    let tx = spawn_signal_io(
+                                    let (tx, cancel_tx) = spawn_signal_io(
                                         app_clone.clone(),
                                         handle_clone.clone(),
                                         ws_tx,
@@ -489,6 +701,7 @@ pub async fn start_login_qr(
                                     );
                                     {
                                         let mut st = app_clone.inner.lock().await;
+                                        st.close_ui_realtime("");
                                         st.login_qr = None;
                                         st.login_qr_loading = false;
                                         st.login_qr_error = None;
@@ -497,10 +710,41 @@ pub async fn start_login_qr(
                                         st.auth_mode = "qr".to_string();
                                         st.user_sub = Some(user_sub.clone());
                                         st.devices = devices.clone();
+                                        st.active_auth_token = Some(device_token.clone());
                                         st.signal_tx = Some(tx);
+                                        st.signal_cancel = Some(cancel_tx);
                                         st.saved_device_token = Some(device_token.clone());
                                         st.last_error = None;
                                         st.persist();
+                                        if !st.ui_focused {
+                                            st.focus_gen = st.focus_gen.wrapping_add(1);
+                                            let my_gen = st.focus_gen;
+                                            let app_timer = app_clone.clone();
+                                            let handle_timer = handle_clone.clone();
+                                            tokio::spawn(async move {
+                                                tokio::time::sleep(std::time::Duration::from_secs(
+                                                    REALTIME_UNFOCUS_CLOSE_SECS,
+                                                ))
+                                                .await;
+                                                let closed = {
+                                                    let mut st = app_timer.inner.lock().await;
+                                                    if st.focus_gen == my_gen
+                                                        && !st.ui_focused
+                                                        && st.signal_tx.is_some()
+                                                    {
+                                                        st.close_ui_realtime(
+                                                            "Đã đóng Realtime sau 60s mất focus (tiết kiệm quota Free Tier)",
+                                                        );
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
+                                                };
+                                                if closed {
+                                                    app_timer.emit_state(&handle_timer).await;
+                                                }
+                                            });
+                                        }
                                         if let Some(ev_rx) = st.ensure_host_process(&device_token)
                                         {
                                             spawn_host_event_listener(
@@ -684,11 +928,13 @@ pub async fn sign_out(app_handle: AppHandle, state: State<'_, AppState>) -> Resu
         st.user_sub = None;
         st.user_email = None;
         st.saved_device_token = None;
+        st.active_auth_token = None;
+        st.focus_gen = st.focus_gen.wrapping_add(1);
         st.devices.clear();
         st.pair_qr = None;
         st.last_invite_code = None;
         st.last_error = None;
-        st.signal_tx = None;
+        st.close_ui_realtime("");
         st.persist();
         st.log("Đã đăng xuất khỏi Aether");
     }
@@ -697,24 +943,23 @@ pub async fn sign_out(app_handle: AppHandle, state: State<'_, AppState>) -> Resu
 }
 
 #[tauri::command]
-pub async fn refresh_devices(state: State<'_, AppState>) -> Result<(), String> {
-    let st = state.inner.lock().await;
-    let Some(ref tx) = st.signal_tx else {
-        return Err("Chưa đăng nhập Signaling".to_string());
-    };
+pub async fn refresh_devices(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tx = ensure_ui_signal_tx(&state, &app_handle).await?;
     let _ = tx.send(SignalMsg::ListDevices);
     Ok(())
 }
 
 #[tauri::command]
-pub async fn create_pair_qr(state: State<'_, AppState>) -> Result<(), String> {
-    let st = state.inner.lock().await;
-    let Some(ref tx) = st.signal_tx else {
-        return Err("Chưa đăng nhập Signaling".to_string());
-    };
-    let _ = tx.send(SignalMsg::CreatePairQr {
-        host_device_id: ui_control_device_id(&st.device_id),
-    });
+pub async fn create_pair_qr(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tx = ensure_ui_signal_tx(&state, &app_handle).await?;
+    let host_device_id = ui_control_device_id(&state.inner.lock().await.device_id);
+    let _ = tx.send(SignalMsg::CreatePairQr { host_device_id });
     Ok(())
 }
 
@@ -738,13 +983,12 @@ pub struct CreateInvitePayload {
 
 #[tauri::command]
 pub async fn create_invite(
+    app_handle: AppHandle,
     state: State<'_, AppState>,
     payload: CreateInvitePayload,
 ) -> Result<(), String> {
-    let st = state.inner.lock().await;
-    let Some(ref tx) = st.signal_tx else {
-        return Err("Chưa đăng nhập Signaling".to_string());
-    };
+    let tx = ensure_ui_signal_tx(&state, &app_handle).await?;
+    let host_device_id = state.inner.lock().await.device_id.clone();
     let perms = build_invite_permissions(
         true,
         payload.mouse_kb,
@@ -753,7 +997,7 @@ pub async fn create_invite(
         payload.clipboard,
     );
     let _ = tx.send(SignalMsg::CreateInvite {
-        host_device_id: st.device_id.clone(),
+        host_device_id,
         permissions: perms,
     });
     Ok(())
@@ -1250,26 +1494,23 @@ pub async fn disconnect_client(
 }
 
 #[tauri::command]
-pub async fn list_invites(state: State<'_, AppState>) -> Result<(), String> {
-    let st = state.inner.lock().await;
-    let tx = st
-        .signal_tx
-        .as_ref()
-        .ok_or_else(|| "Chưa đăng nhập Signaling".to_string())?;
+pub async fn list_invites(app_handle: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let tx = ensure_ui_signal_tx(&state, &app_handle).await?;
     let _ = tx.send(SignalMsg::ListInvites);
     Ok(())
 }
 
 #[tauri::command]
-pub async fn revoke_invite(state: State<'_, AppState>, invite_code: String) -> Result<(), String> {
-    let mut st = state.inner.lock().await;
-    let tx = st
-        .signal_tx
-        .as_ref()
-        .ok_or_else(|| "Chưa đăng nhập Signaling".to_string())?;
+pub async fn revoke_invite(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+    invite_code: String,
+) -> Result<(), String> {
+    let tx = ensure_ui_signal_tx(&state, &app_handle).await?;
     let _ = tx.send(SignalMsg::RevokeInvite {
         invite_code: invite_code.clone(),
     });
+    let mut st = state.inner.lock().await;
     if st.last_invite_code.as_deref() == Some(invite_code.as_str()) {
         st.last_invite_code = None;
     }
@@ -1519,5 +1760,21 @@ mod tests {
         assert!(!p.contains(ClientPermissions::GAMEPAD_INPUT));
         assert!(p.contains(ClientPermissions::MIC_PASSTHRU));
         assert!(!p.contains(ClientPermissions::CLIPBOARD));
+    }
+
+    #[test]
+    fn close_ui_realtime_clears_tx_and_signals_cancel() {
+        let mut st =
+            crate::state::InnerState::from_config(crate::state::PersistedConfig::default(), None);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        st.signal_tx = Some(tx);
+        st.signal_cancel = Some(cancel_tx);
+
+        st.close_ui_realtime("closed-after-idle");
+        assert!(st.signal_tx.is_none());
+        assert!(st.signal_cancel.is_none());
+        assert!(*cancel_rx.borrow());
+        assert!(st.logs.iter().any(|l| l.contains("closed-after-idle")));
     }
 }

@@ -6,7 +6,8 @@ use futures_util::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Mutex};
 use tokio_tungstenite::{
@@ -203,11 +204,26 @@ fn supabase_realtime_ws_url(base_url: &str, anon_key: &str) -> String {
     format!("{ws_base}/realtime/v1/websocket?apikey={anon_key}&vsn=1.0.0")
 }
 
+fn shared_http_client() -> reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .tcp_nodelay(true)
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(8))
+                .pool_idle_timeout(Duration::from_secs(90))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        })
+        .clone()
+}
+
 async fn phx_join(
     ws_tx: &Arc<Mutex<WsSink>>,
     session: &Arc<Mutex<SupabaseSession>>,
     topic: &str,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<String> {
     let ref_id = {
         let mut st = session.lock().await;
         st.next_ref()
@@ -227,6 +243,73 @@ async fn phx_join(
         .await
         .send(WsMsg::Text(join.to_string()))
         .await?;
+    Ok(ref_id)
+}
+
+async fn wait_phx_join_ok(
+    ws_rx: &mut WsStream,
+    join_ref: &str,
+    buffered: &mut VecDeque<SignalMsg>,
+    timeout: Duration,
+) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if rem.is_zero() {
+            tracing::warn!("Supabase phx_join ack timeout (ref={join_ref})");
+            return;
+        }
+        let frame = match tokio::time::timeout(rem, ws_rx.next()).await {
+            Ok(Some(Ok(f))) => f,
+            _ => return,
+        };
+        if let WsMsg::Text(txt) = frame {
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) else {
+                continue;
+            };
+            let event = val.get("event").and_then(|v| v.as_str()).unwrap_or("");
+            if event == "phx_reply" && val.get("ref").and_then(|v| v.as_str()) == Some(join_ref) {
+                return;
+            }
+            if event == "broadcast" {
+                if let Some(payload) = val.get("payload").and_then(|p| p.get("payload")) {
+                    if let Ok(msg) = serde_json::from_value::<SignalMsg>(payload.clone()) {
+                        buffered.push_back(msg);
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn broadcast_realtime(
+    http: &reqwest::Client,
+    base_url: &str,
+    anon_key: &str,
+    topic: &str,
+    event: &str,
+    payload: serde_json::Value,
+) -> anyhow::Result<()> {
+    let url = format!("{base_url}/realtime/v1/api/broadcast");
+    let body = serde_json::json!({
+        "messages": [{
+            "topic": topic,
+            "event": event,
+            "payload": payload,
+        }]
+    });
+    let resp = http
+        .post(&url)
+        .header("apikey", anon_key)
+        .header("Authorization", format!("Bearer {anon_key}"))
+        .json(&body)
+        .send()
+        .await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        anyhow::bail!("realtime broadcast error ({status}): {text}");
+    }
     Ok(())
 }
 
@@ -495,23 +578,45 @@ impl SignalSender {
                         noise_public_key_b64,
                         profile,
                     } => {
-                        call_edge_fn(
-                            http,
-                            base_url,
-                            anon_key,
-                            serde_json::json!({
-                                "action": "connect_answer",
-                                "auth_token": auth_token,
-                                "from_device_id": from_device_id,
-                                "target_device_id": target_device_id,
-                                "session_id": session_id,
-                                "accepted": accepted,
-                                "candidates": candidates,
-                                "noise_public_key_b64": noise_public_key_b64,
-                                "profile": profile,
-                            }),
+                        let started = std::time::Instant::now();
+                        let topic = format!("aether:dev:{target_device_id}");
+                        let payload = serde_json::to_value(msg)?;
+                        // Fast path: send ConnectAnswer directly to the client's Realtime topic
+                        // (0 Edge Function invocations, skips cold-start latency).
+                        match broadcast_realtime(
+                            http, base_url, anon_key, &topic, "signal", payload,
                         )
-                        .await?;
+                        .await
+                        {
+                            Ok(()) => {
+                                tracing::info!(
+                                    "[PERF] ConnectAnswer direct Realtime broadcast ok in {}ms (topic={topic})",
+                                    started.elapsed().as_millis()
+                                );
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    "ConnectAnswer direct broadcast failed ({e}); falling back to signaling-api"
+                                );
+                                call_edge_fn(
+                                    http,
+                                    base_url,
+                                    anon_key,
+                                    serde_json::json!({
+                                        "action": "connect_answer",
+                                        "auth_token": auth_token,
+                                        "from_device_id": from_device_id,
+                                        "target_device_id": target_device_id,
+                                        "session_id": session_id,
+                                        "accepted": accepted,
+                                        "candidates": candidates,
+                                        "noise_public_key_b64": noise_public_key_b64,
+                                        "profile": profile,
+                                    }),
+                                )
+                                .await?;
+                            }
+                        }
                     }
                     other => {
                         anyhow::bail!("Unsupported outbound SignalMsg for Supabase: {other:?}");
@@ -539,6 +644,14 @@ impl SignalSender {
             }
         }
         Ok(())
+    }
+
+    pub async fn close(&mut self) {
+        match &self.inner {
+            SenderInner::Legacy(ws_tx) | SenderInner::Supabase { ws_tx, .. } => {
+                let _ = ws_tx.lock().await.send(WsMsg::Close(None)).await;
+            }
+        }
     }
 }
 
@@ -683,7 +796,7 @@ impl SignalingClient {
                     inner: SenderInner::Supabase {
                         base_url,
                         anon_key,
-                        http: reqwest::Client::new(),
+                        http: shared_http_client(),
                         session: Arc::clone(&session),
                         ws_tx: Arc::clone(&ws_tx),
                         pending_tx,
@@ -724,9 +837,14 @@ impl SignalingClient {
     ) -> anyhow::Result<(Self, String, Vec<DeviceRecord>)> {
         ensure_rustls_provider();
         if let Some((base_url, anon_key)) = parse_supabase_url(ws_url) {
-            return tokio::time::timeout(std::time::Duration::from_secs(12), async {
-                let http = reqwest::Client::new();
-                let val = call_edge_fn(
+            return tokio::time::timeout(Duration::from_secs(12), async {
+                let started = std::time::Instant::now();
+                let http = shared_http_client();
+                let needs_dev_channel = !device_id.is_empty()
+                    && device_id != "aether-android-probe"
+                    && device_id != "aether-android-approver";
+
+                let register_fut = call_edge_fn(
                     &http,
                     &base_url,
                     &anon_key,
@@ -738,8 +856,41 @@ impl SignalingClient {
                         "is_host": is_host,
                         "noise_public_key_b64": noise_public_key_b64,
                     }),
-                )
-                .await?;
+                );
+
+                let rt_url = supabase_realtime_ws_url(&base_url, &anon_key);
+                let ws_fut = async {
+                    let (ws, _) = connect_async(&rt_url).await?;
+                    let (ws_tx, mut ws_rx) = ws.split();
+                    let ws_tx = Arc::new(Mutex::new(ws_tx));
+                    let session = Arc::new(Mutex::new(SupabaseSession {
+                        auth_token: google_id_token.to_string(),
+                        device_id: device_id.to_string(),
+                        ref_counter: 0,
+                    }));
+                    let mut buffered = VecDeque::new();
+                    if needs_dev_channel {
+                        let join_ref = phx_join(
+                            &ws_tx,
+                            &session,
+                            &format!("realtime:aether:dev:{device_id}"),
+                        )
+                        .await?;
+                        // Wait briefly for Realtime phx_reply so ConnectAnswer cannot be dropped.
+                        wait_phx_join_ok(
+                            &mut ws_rx,
+                            &join_ref,
+                            &mut buffered,
+                            Duration::from_millis(800),
+                        )
+                        .await;
+                    }
+                    Ok::<_, anyhow::Error>((ws_tx, ws_rx, session, buffered))
+                };
+
+                // Run HTTP register and Realtime WS connect+join concurrently (halves setup latency).
+                let (val, (ws_tx, ws_rx, session, buffered)) =
+                    tokio::try_join!(register_fut, ws_fut)?;
                 let reply: SignalMsg = serde_json::from_value(val)?;
                 let (user_sub, devices) = match reply {
                     SignalMsg::Registered { user_sub, devices } => (user_sub, devices),
@@ -748,27 +899,11 @@ impl SignalingClient {
                     }
                     other => anyhow::bail!("unexpected register reply: {other:?}"),
                 };
-
-                let rt_url = supabase_realtime_ws_url(&base_url, &anon_key);
-                let (ws, _) = connect_async(&rt_url).await?;
-                let (ws_tx, ws_rx) = ws.split();
-                let ws_tx = Arc::new(Mutex::new(ws_tx));
-                let session = Arc::new(Mutex::new(SupabaseSession {
-                    auth_token: google_id_token.to_string(),
-                    device_id: device_id.to_string(),
-                    ref_counter: 0,
-                }));
-                if !device_id.is_empty()
-                    && device_id != "aether-android-probe"
-                    && device_id != "aether-android-approver"
-                {
-                    phx_join(
-                        &ws_tx,
-                        &session,
-                        &format!("realtime:aether:dev:{device_id}"),
-                    )
-                    .await?;
-                }
+                tracing::info!(
+                    "[PERF] Supabase connect_and_register (parallel) elapsed={}ms device={}",
+                    started.elapsed().as_millis(),
+                    device_id
+                );
                 let (pending_tx, pending_rx) = mpsc::unbounded_channel();
                 let client = Self {
                     sender: SignalSender {
@@ -787,7 +922,7 @@ impl SignalingClient {
                             ws_tx,
                             session,
                             pending_rx,
-                            buffered: VecDeque::new(),
+                            buffered,
                         },
                     },
                 };

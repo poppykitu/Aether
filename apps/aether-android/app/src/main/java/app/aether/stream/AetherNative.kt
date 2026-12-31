@@ -19,7 +19,8 @@ object AetherNative {
         maxFps: Int,
         useVdd: Boolean,
         maxBitrateKbps: Int,
-        encodeScalePct: Int = 100
+        encodeScalePct: Int = 100,
+        privacyBlankMonitors: Int = -1
     ): String
 
     external fun nativeDiscoverDevices(

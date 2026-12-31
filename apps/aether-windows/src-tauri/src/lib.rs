@@ -26,8 +26,8 @@ pub fn run() {
             }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 let hide_to_tray = window
                     .app_handle()
                     .try_state::<AppState>()
@@ -36,8 +36,26 @@ pub fn run() {
                 if hide_to_tray {
                     api.prevent_close();
                     let _ = window.hide();
+                    if let Some(st) = window.app_handle().try_state::<AppState>() {
+                        let app_state = st.inner().clone();
+                        let handle = window.app_handle().clone();
+                        tauri::async_runtime::spawn(commands::handle_window_focus(
+                            app_state, handle, false,
+                        ));
+                    }
                 }
             }
+            WindowEvent::Focused(focused) => {
+                if let Some(st) = window.app_handle().try_state::<AppState>() {
+                    let app_state = st.inner().clone();
+                    let handle = window.app_handle().clone();
+                    let focused = *focused;
+                    tauri::async_runtime::spawn(commands::handle_window_focus(
+                        app_state, handle, focused,
+                    ));
+                }
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_state,

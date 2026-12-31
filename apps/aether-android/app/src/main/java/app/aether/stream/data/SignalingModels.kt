@@ -113,6 +113,7 @@ data class StreamConfig(
     val qualityPreset: QualityPreset = QualityPreset.AUTO,
     val customBitrateMbps: Int = 35,
     val useVdd: Boolean = true,
+    val privacyBlankMonitors: Boolean = false,
     val vddResolution: VddResolution = VddResolution.NATIVE,
     val vddScalePct: Int = 100,
     val streamScale: StreamScale = StreamScale.AUTO,

@@ -12,7 +12,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, watch, Mutex};
 
 pub const DEFAULT_SIGNAL_URL: &str = "https://bwfoyyxgiqpsdjkfniml.supabase.co";
 pub const DEFAULT_STUN_ADDR: &str = "stun.l.google.com:19302";
@@ -279,6 +279,10 @@ pub struct InnerState {
     pub client_session: Option<ClientSessionView>,
     pub logs: VecDeque<String>,
     pub signal_tx: Option<mpsc::UnboundedSender<SignalMsg>>,
+    pub signal_cancel: Option<watch::Sender<bool>>,
+    pub active_auth_token: Option<String>,
+    pub ui_focused: bool,
+    pub focus_gen: u64,
     pub login_ws_cancel: Option<oneshot::Sender<()>>,
     pub pending_oauth: Option<PendingOAuth>,
     pub oauth_shutdown: Option<oneshot::Sender<()>>,
@@ -336,6 +340,10 @@ impl InnerState {
             client_session: None,
             logs: VecDeque::new(),
             signal_tx: None,
+            signal_cancel: None,
+            active_auth_token: None,
+            ui_focused: true,
+            focus_gen: 0,
             login_ws_cancel: None,
             pending_oauth: None,
             oauth_shutdown: None,
@@ -353,6 +361,16 @@ impl InnerState {
         }
         st.log("Aether Windows (Tauri v2) khởi tạo sẵn sàng");
         st
+    }
+
+    pub fn close_ui_realtime(&mut self, reason: &str) {
+        self.signal_tx = None;
+        if let Some(cancel) = self.signal_cancel.take() {
+            let _ = cancel.send(true);
+        }
+        if !reason.is_empty() {
+            self.log(reason);
+        }
     }
 
     pub fn stop_host_process(&mut self) {
@@ -618,6 +636,7 @@ impl InnerState {
 
 impl Drop for InnerState {
     fn drop(&mut self) {
+        self.close_ui_realtime("");
         self.stop_client_process();
         self.stop_host_process();
     }

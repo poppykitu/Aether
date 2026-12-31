@@ -246,7 +246,10 @@ impl StreamSession {
     }
 
     pub async fn send_mic_frame(&mut self, payload: &[u8]) {
-        if let Ok(ct) = self.cipher.encrypt_with_nonce(self.input_seq as u64, payload) {
+        if let Ok(ct) = self
+            .cipher
+            .encrypt_with_nonce(self.input_seq as u64, payload)
+        {
             let pkt = encode_packet(
                 &PacketHeader::new(PacketType::MicFrame, self.session_id, self.input_seq),
                 &ct,

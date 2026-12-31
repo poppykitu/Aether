@@ -226,7 +226,7 @@ async fn run_android_session(
         let addr = direct_ip.trim().to_string();
         emit_log(jvm, &cb, &format!("Fast LAN probe -> {addr}"));
         match tokio::time::timeout(
-            Duration::from_millis(900),
+            Duration::from_millis(350),
             connect_to_host(
                 ConnectParams {
                     target: ConnectTarget::Direct { addr },
@@ -234,7 +234,7 @@ async fn run_android_session(
                     session_id,
                     recv_buf_bytes: 2 * 1024 * 1024,
                     send_buf_bytes: 1024 * 1024,
-                    punch_timeout: Duration::from_millis(800),
+                    punch_timeout: Duration::from_millis(300),
                 },
                 || !is_session_alive(my_gen),
                 |msg| emit_log(jvm, &cb, msg),
@@ -246,7 +246,7 @@ async fn run_android_session(
                 // Verify host responds quickly to Noise_XX handshake on the cached LAN address
                 let caps_check: DecoderCapabilities = serde_json::from_str(&caps_raw)?;
                 match tokio::time::timeout(
-                    Duration::from_millis(800),
+                    Duration::from_millis(300),
                     perform_client_handshake(
                         &conn.sock,
                         ClientHandshakeParams {
@@ -262,15 +262,25 @@ async fn run_android_session(
                 )
                 .await
                 {
-                    Ok(Ok(Some((cipher, negotiated, _)))) => Some((conn, caps_check, cipher, negotiated)),
+                    Ok(Ok(Some((cipher, negotiated, _)))) => {
+                        Some((conn, caps_check, cipher, negotiated))
+                    }
                     _ => {
-                        emit_log(jvm, &cb, "Cached LAN IP did not answer handshake; falling back to Signaling...");
+                        emit_log(
+                            jvm,
+                            &cb,
+                            "Cached LAN IP did not answer handshake; falling back to Signaling...",
+                        );
                         None
                     }
                 }
             }
             _ => {
-                emit_log(jvm, &cb, "Cached LAN IP unreachable; falling back to Signaling...");
+                emit_log(
+                    jvm,
+                    &cb,
+                    "Cached LAN IP unreachable; falling back to Signaling...",
+                );
                 None
             }
         }
@@ -689,12 +699,8 @@ async fn run_android_session(
                 );
                 if session.has_video_proc_sample() {
                     let video_ms = session.last_video_proc_us() as f32 / 1000.0;
-                    let _ = jenv.call_method(
-                        &cb,
-                        "onVideoLatency",
-                        "(F)V",
-                        &[JValue::Float(video_ms)],
-                    );
+                    let _ =
+                        jenv.call_method(&cb, "onVideoLatency", "(F)V", &[JValue::Float(video_ms)]);
                 }
                 if jenv.exception_check().unwrap_or(false) {
                     let _ = jenv.exception_clear();
@@ -731,13 +737,22 @@ async fn run_android_session(
         if session.rx_pkts > prev_total_rx {
             prev_total_rx = session.rx_pkts;
             last_host_rx = std::time::Instant::now();
-        } else if last_host_rx.elapsed() >= Duration::from_secs(3) {
-            emit_log(
-                jvm,
-                &cb,
-                "Host connection lost (3s RX timeout); triggering reconnect...",
-            );
-            return Err(anyhow::anyhow!("host rx timeout (3s)"));
+        } else {
+            // Allow extra startup grace while Windows attaches VDD and initializes DXGI capture.
+            let rx_timeout = if first_frame_logged {
+                Duration::from_secs(3)
+            } else {
+                Duration::from_secs(12)
+            };
+            if last_host_rx.elapsed() >= rx_timeout {
+                let secs = rx_timeout.as_secs();
+                emit_log(
+                    jvm,
+                    &cb,
+                    &format!("Host connection lost ({secs}s RX timeout); triggering reconnect..."),
+                );
+                return Err(anyhow::anyhow!("host rx timeout ({secs}s)"));
+            }
         }
     }
 

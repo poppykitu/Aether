@@ -1,4 +1,5 @@
 use crate::ipc::{spawn_command_handler, HostEventSink};
+use crate::prewarm::PrewarmCoordinator;
 use crate::security::{ApprovalGate, LanPinGate};
 use crate::session::{perform_host_handshake, run_session, HandshakeOutcome};
 use crate::signaling::{spawn_signaling_task, PendingAuthMap, SignalingEndpointConfig};
@@ -95,6 +96,7 @@ pub async fn run_host(
     let host_config = Arc::new(RwLock::new(opts.initial_config));
     let disconnect_session_id = Arc::new(AtomicU32::new(0));
     let active_session_id = Arc::new(AtomicU32::new(0));
+    let prewarm = PrewarmCoordinator::new();
 
     let cmd_task = spawn_command_handler(
         opts.device_id.clone(),
@@ -127,6 +129,8 @@ pub async fn run_host(
             Arc::clone(&host_config),
             Arc::clone(&active_session_id),
             Arc::clone(&shutdown_flag),
+            Arc::clone(&injector),
+            prewarm.clone(),
             Arc::clone(&sink),
             endpoint,
         )?)
@@ -190,6 +194,7 @@ pub async fn run_host(
                     Arc::clone(&sock),
                     Arc::clone(&injector),
                     sess,
+                    &prewarm,
                     &stun_bcast_tx,
                     &disconnect_session_id,
                     &active_session_id,
@@ -209,6 +214,7 @@ pub async fn run_host(
     }
 
     shutdown_flag.store(true, Ordering::SeqCst);
+    prewarm.shutdown();
     beacon_task.abort();
     cmd_task.abort();
     if let Some(t) = signaling_task {

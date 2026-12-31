@@ -2,6 +2,7 @@ pub mod abr;
 pub mod capture;
 pub mod ipc;
 pub mod permissions;
+pub mod prewarm;
 pub mod runtime;
 pub mod security;
 pub mod session;

@@ -104,29 +104,36 @@ where
             target_device_id,
             invite_code,
         } => {
+            let connect_started = std::time::Instant::now();
             on_log(&format!("Connecting signaling: {signal_url}"));
-            let resolved_stun = resolve_stun_addr(&stun_addr).await?;
-            if should_stop() {
-                return Ok(None);
-            }
-            let (mut sig, sub, _) = SignalingClient::connect_and_register(
+
+            let kp_pub_b64 = B64.encode(&params.client_kp.public);
+            let sock_for_nat = Arc::clone(&sock);
+            let stun_fut = async move {
+                let resolved_stun = resolve_stun_addr(&stun_addr).await?;
+                let profile = profile_nat(&sock_for_nat, resolved_stun).await;
+                Ok::<_, anyhow::Error>((resolved_stun, profile))
+            };
+            let sig_fut = SignalingClient::connect_and_register(
                 &signal_url,
                 &auth_token,
                 &device_id,
                 &device_name,
                 false,
-                &B64.encode(&params.client_kp.public),
-            )
-            .await?;
-            on_log(&format!(
-                "Signaling OK (sub={sub}). Multi-STUN profiling via {resolved_stun}..."
-            ));
-            let my_profile = profile_nat(&sock, resolved_stun).await;
+                &kp_pub_b64,
+            );
+
+            // Run STUN+UPnP profiling concurrently with signaling registration so ConnectRequest
+            // fires the instant signaling is ready.
+            let (stun_res, sig_res) = tokio::join!(stun_fut, sig_fut);
+            let (resolved_stun, my_profile) = stun_res?;
+            let (mut sig, sub, _) = sig_res?;
+            let prep_ms = connect_started.elapsed().as_millis();
             if should_stop() {
                 return Ok(None);
             }
             on_log(&format!(
-                "Client NAT={:?} (ip={:?}, p1={:?}, p2={:?}, delta={}), cands={:?}",
+                "[PERF] Signaling+STUN ready in {prep_ms}ms (sub={sub}, stun={resolved_stun}). Client NAT={:?} (ip={:?}, p1={:?}, p2={:?}, delta={}), cands={:?}",
                 my_profile.nat_type,
                 my_profile.public_ip,
                 my_profile.port_1,
@@ -134,6 +141,7 @@ where
                 my_profile.delta,
                 my_profile.candidates
             ));
+            let answer_started = std::time::Instant::now();
             sig.send(&SignalMsg::ConnectRequest {
                 target_device_id: target_device_id.clone(),
                 invite_code: invite_code.filter(|s| !s.trim().is_empty()),
@@ -144,9 +152,15 @@ where
             .await?;
             on_log(&format!("Waiting ConnectAnswer from {target_device_id}..."));
 
+            let answer_deadline = std::time::Instant::now() + Duration::from_secs(8);
             let (remote_cands, remote_profile_opt, host_pub_b64) = loop {
                 if should_stop() {
                     return Ok(None);
+                }
+                if std::time::Instant::now() >= answer_deadline {
+                    anyhow::bail!(
+                        "timed out waiting for ConnectAnswer from {target_device_id} (8s)"
+                    );
                 }
                 match tokio::time::timeout(Duration::from_millis(100), sig.recv()).await {
                     Ok(Ok(SignalMsg::ConnectAnswer {
@@ -165,11 +179,12 @@ where
                     Err(_) => continue,
                 }
             };
+            let answer_ms = answer_started.elapsed().as_millis();
 
             let remote_profile = remote_profile_opt
                 .unwrap_or_else(|| PeerNetworkProfile::from_candidates(remote_cands));
             on_log(&format!(
-                "Host NAT={:?} (ip={:?}, p1={:?}, p2={:?}, delta={}), cands={:?}. True P2P punching...",
+                "[PERF] ConnectAnswer in {answer_ms}ms. Host NAT={:?} (ip={:?}, p1={:?}, p2={:?}, delta={}), cands={:?}. True P2P punching...",
                 remote_profile.nat_type,
                 remote_profile.public_ip,
                 remote_profile.port_1,
@@ -178,6 +193,7 @@ where
                 remote_profile.candidates
             ));
 
+            let punch_started = std::time::Instant::now();
             let (winning_sock, punched) = tokio::select! {
                 res = punch_udp_hole_adaptive_multi(
                     Arc::clone(&sock),
@@ -189,7 +205,9 @@ where
                 _ = wait_until_stopped(&should_stop) => return Ok(None),
             };
             on_log(&format!(
-                "True P2P UDP punched: local={:?} -> remote={punched}",
+                "[PERF] True P2P UDP punched in {}ms (total={}ms): local={:?} -> remote={punched}",
+                punch_started.elapsed().as_millis(),
+                connect_started.elapsed().as_millis(),
                 winning_sock.local_addr().ok()
             ));
             let expected_pub = B64

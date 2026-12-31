@@ -18,6 +18,7 @@ pub fn build_android_caps_json(
     use_vdd: bool,
     max_bitrate_kbps: u32,
     encode_scale_pct: u32,
+    privacy_blank_monitors: Option<bool>,
 ) -> String {
     let mut hw_codecs = Vec::new();
     if has_hw_av1 {
@@ -44,6 +45,7 @@ pub fn build_android_caps_json(
             None
         },
         encode_scale_pct: Some(encode_scale_pct.clamp(50, 100)),
+        privacy_blank_monitors,
     };
     serde_json::to_string(&caps).unwrap_or_default()
 }
@@ -63,7 +65,13 @@ pub extern "system" fn Java_app_aether_stream_AetherNative_buildCapabilitiesJson
     use_vdd: jboolean,
     max_bitrate_kbps: jint,
     encode_scale_pct: jint,
+    privacy_blank_monitors: jint,
 ) -> jstring {
+    let privacy_opt = match privacy_blank_monitors {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None, // -1 = inherit host setting
+    };
     let json = build_android_caps_json(
         has_hw_av1 != 0,
         has_hw_hevc != 0,
@@ -76,6 +84,7 @@ pub extern "system" fn Java_app_aether_stream_AetherNative_buildCapabilitiesJson
         use_vdd != 0,
         max_bitrate_kbps.max(0) as u32,
         encode_scale_pct.clamp(50, 100) as u32,
+        privacy_opt,
     );
     env.new_string(json).expect("alloc jstring").into_raw()
 }
@@ -87,13 +96,25 @@ mod tests {
     #[test]
     fn android_caps_never_requests_444() {
         let json = build_android_caps_json(
-            true, true, true, true, true, 2400, 1080, 120, true, 30_000, 50,
+            true,
+            true,
+            true,
+            true,
+            true,
+            2400,
+            1080,
+            120,
+            true,
+            30_000,
+            50,
+            Some(true),
         );
         let caps: DecoderCapabilities = serde_json::from_str(&json).unwrap();
         assert!(!caps.supports_444);
         assert!(caps.use_vdd);
         assert_eq!(caps.max_bitrate_kbps, Some(30_000));
         assert_eq!(caps.encode_scale_pct, Some(50));
+        assert_eq!(caps.privacy_blank_monitors, Some(true));
         assert_eq!(caps.hw_codecs[0], VideoCodec::Av1);
     }
 }
