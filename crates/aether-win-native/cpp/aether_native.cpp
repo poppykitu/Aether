@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -274,7 +275,7 @@ void aether_vdd_ping(void) {
 int32_t aether_vdd_detach(uint32_t /*display_id*/) {
     // Always restore physical monitors BEFORE removing the virtual display so the user
     // is never stranded on a black screen after a session ends.
-    if (g_physical_blanked) {
+    if (g_physical_blanked || !g_saved_display_paths.empty()) {
         aether_vdd_set_physical_monitors(true);
     }
     if (g_vdd_handle == INVALID_HANDLE_VALUE) {
@@ -330,9 +331,10 @@ int32_t aether_vdd_set_physical_monitors(bool enabled) {
         return 0;
     }
 
+    const UINT32 query_flags = QDC_ONLY_ACTIVE_PATHS | QDC_VIRTUAL_MODE_AWARE;
     UINT32 path_cnt = 0;
     UINT32 mode_cnt = 0;
-    LONG qrc = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_cnt, &mode_cnt);
+    LONG qrc = GetDisplayConfigBufferSizes(query_flags, &path_cnt, &mode_cnt);
     if (qrc != ERROR_SUCCESS || path_cnt == 0) {
         std::fprintf(stderr, "[aether-vdd] GetDisplayConfigBufferSizes failed: %ld\n", qrc);
         return -2;
@@ -340,7 +342,7 @@ int32_t aether_vdd_set_physical_monitors(bool enabled) {
 
     std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_cnt);
     std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_cnt);
-    qrc = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_cnt, paths.data(), &mode_cnt, modes.data(), nullptr);
+    qrc = QueryDisplayConfig(query_flags, &path_cnt, paths.data(), &mode_cnt, modes.data(), nullptr);
     if (qrc != ERROR_SUCCESS) {
         std::fprintf(stderr, "[aether-vdd] QueryDisplayConfig failed: %ld\n", qrc);
         return -3;
@@ -373,31 +375,77 @@ int32_t aether_vdd_set_physical_monitors(bool enabled) {
     g_saved_display_paths = paths;
     g_saved_display_modes = modes;
 
-    // Build VDD-only topology and anchor its source position to (0, 0) as primary
-    std::vector<DISPLAYCONFIG_PATH_INFO> blank_paths = paths;
-    std::vector<DISPLAYCONFIG_MODE_INFO> blank_modes = modes;
-    for (UINT32 i = 0; i < path_cnt; ++i) {
-        if (static_cast<int>(i) == vdd_idx) {
-            blank_paths[i].flags |= DISPLAYCONFIG_PATH_ACTIVE;
-            const UINT32 sm_idx = blank_paths[i].sourceInfo.modeInfoIdx;
-            if (sm_idx != DISPLAYCONFIG_PATH_MODE_IDX_INVALID && sm_idx < blank_modes.size() &&
-                blank_modes[sm_idx].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
-                blank_modes[sm_idx].sourceMode.position.x = 0;
-                blank_modes[sm_idx].sourceMode.position.y = 0;
-            }
-        } else {
-            blank_paths[i].flags &= ~DISPLAYCONFIG_PATH_ACTIVE;
+    // Strategy 1 (preferred on Win10/11): supply ONLY the single active VDD path and its modes,
+    // anchored at (0, 0). Windows cleanly turns off all omitted physical paths.
+    DISPLAYCONFIG_PATH_INFO only_path = paths[vdd_idx];
+    only_path.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+    std::vector<DISPLAYCONFIG_MODE_INFO> only_modes;
+
+    auto copy_mode = [&](UINT32 old_idx, bool is_source) -> UINT32 {
+        if (old_idx == DISPLAYCONFIG_PATH_MODE_IDX_INVALID || old_idx >= modes.size()) {
+            return DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
         }
+        UINT32 new_idx = static_cast<UINT32>(only_modes.size());
+        DISPLAYCONFIG_MODE_INFO m = modes[old_idx];
+        if (is_source && m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
+            m.sourceMode.position.x = 0;
+            m.sourceMode.position.y = 0;
+        }
+        only_modes.push_back(m);
+        return new_idx;
+    };
+
+    if (only_path.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE) {
+        only_path.sourceInfo.sourceModeInfoIdx = copy_mode(only_path.sourceInfo.sourceModeInfoIdx, true);
+        only_path.targetInfo.targetModeInfoIdx = copy_mode(only_path.targetInfo.targetModeInfoIdx, false);
+    } else {
+        only_path.sourceInfo.modeInfoIdx = copy_mode(only_path.sourceInfo.modeInfoIdx, true);
+        only_path.targetInfo.modeInfoIdx = copy_mode(only_path.targetInfo.modeInfoIdx, false);
     }
 
     // Do NOT pass SDC_SAVE_TO_DATABASE so a hard reboot always restores physical monitors
     LONG arc = SetDisplayConfig(
-        static_cast<UINT32>(blank_paths.size()),
-        blank_paths.data(),
-        static_cast<UINT32>(blank_modes.size()),
-        blank_modes.data(),
+        1,
+        &only_path,
+        static_cast<UINT32>(only_modes.size()),
+        only_modes.empty() ? nullptr : only_modes.data(),
         SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_VIRTUAL_MODE_AWARE
     );
+    if (arc != ERROR_SUCCESS) {
+        std::fprintf(stderr, "[aether-vdd] SetDisplayConfig(single VDD path) failed: %ld; trying fallback\n", arc);
+        // Strategy 2 fallback: drop modes & mark physical paths inactive
+        std::vector<DISPLAYCONFIG_PATH_INFO> fallback_paths = paths;
+        std::vector<DISPLAYCONFIG_MODE_INFO> fallback_modes = modes;
+        for (UINT32 i = 0; i < path_cnt; ++i) {
+            if (static_cast<int>(i) == vdd_idx) {
+                fallback_paths[i].flags |= DISPLAYCONFIG_PATH_ACTIVE;
+                const UINT32 sm = (fallback_paths[i].flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE)
+                    ? fallback_paths[i].sourceInfo.sourceModeInfoIdx
+                    : fallback_paths[i].sourceInfo.modeInfoIdx;
+                if (sm != DISPLAYCONFIG_PATH_MODE_IDX_INVALID && sm < fallback_modes.size() &&
+                    fallback_modes[sm].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
+                    fallback_modes[sm].sourceMode.position.x = 0;
+                    fallback_modes[sm].sourceMode.position.y = 0;
+                }
+            } else {
+                fallback_paths[i].flags &= ~DISPLAYCONFIG_PATH_ACTIVE;
+                if (fallback_paths[i].flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE) {
+                    fallback_paths[i].sourceInfo.sourceModeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                    fallback_paths[i].targetInfo.targetModeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                } else {
+                    fallback_paths[i].sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                    fallback_paths[i].targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                }
+            }
+        }
+        arc = SetDisplayConfig(
+            static_cast<UINT32>(fallback_paths.size()),
+            fallback_paths.data(),
+            static_cast<UINT32>(fallback_modes.size()),
+            fallback_modes.data(),
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_VIRTUAL_MODE_AWARE
+        );
+    }
     if (arc != ERROR_SUCCESS) {
         std::fprintf(stderr, "[aether-vdd] SetDisplayConfig(blank physical monitors) failed: %ld\n", arc);
         g_saved_display_paths.clear();
@@ -407,6 +455,264 @@ int32_t aether_vdd_set_physical_monitors(bool enabled) {
 
     g_physical_blanked = true;
     std::fprintf(stderr, "[aether-vdd] Privacy mode ON: blanked %u physical monitor(s), VDD active only\n", path_cnt - 1);
+    return 0;
+}
+
+static bool parse_display_key(const char* id_utf8, DWORD* out_low, LONG* out_high, UINT32* out_tid) {
+    if (!id_utf8) return false;
+    unsigned long low = 0;
+    long high = 0;
+    unsigned long tid = 0;
+    if (std::sscanf(id_utf8, "%lu_%ld_%lu", &low, &high, &tid) != 3) return false;
+    *out_low = static_cast<DWORD>(low);
+    *out_high = static_cast<LONG>(high);
+    *out_tid = static_cast<UINT32>(tid);
+    return true;
+}
+
+static bool path_matches_key(const DISPLAYCONFIG_PATH_INFO& p, DWORD low, LONG high, UINT32 tid) {
+    return p.targetInfo.adapterId.LowPart == low &&
+           p.targetInfo.adapterId.HighPart == high &&
+           p.targetInfo.id == tid;
+}
+
+static bool key_in_csv(const char* csv, const std::string& key) {
+    if (!csv || !csv[0]) return false;
+    std::string haystack = ",";
+    haystack += csv;
+    haystack += ",";
+    std::string needle = ",";
+    needle += key;
+    needle += ",";
+    return haystack.find(needle) != std::string::npos;
+}
+
+static void json_escape_append_local(std::string& out, const char* s) {
+    if (!s) return;
+    for (const char* p = s; *p; ++p) {
+        unsigned char c = static_cast<unsigned char>(*p);
+        if (c == '"' || c == '\\') {
+            out.push_back('\\');
+            out.push_back(static_cast<char>(c));
+        } else if (c >= 0x20) {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+}
+
+int32_t aether_display_get_saved_disabled_json(const char* active_ids_csv, char* out_json_utf8, uint32_t out_cap) {
+    if (!out_json_utf8 || out_cap < 2) return -1;
+    out_json_utf8[0] = '\0';
+    std::lock_guard<std::mutex> lock(g_display_cfg_mu);
+    if (g_saved_display_paths.empty()) return 0;
+
+    std::string json;
+    int disp_num = 0;
+    for (const auto& p : g_saved_display_paths) {
+        ++disp_num;
+        // Skip SudoVDA virtual display if it happened to be in the snapshot
+        if (g_vdd_attached &&
+            p.targetInfo.id == g_vdd_out.TargetId &&
+            p.targetInfo.adapterId.LowPart == g_vdd_out.AdapterLuid.LowPart &&
+            p.targetInfo.adapterId.HighPart == g_vdd_out.AdapterLuid.HighPart) {
+            continue;
+        }
+        char key_buf[64]{};
+        std::snprintf(key_buf, sizeof(key_buf), "%lu_%ld_%u",
+                      static_cast<unsigned long>(p.targetInfo.adapterId.LowPart),
+                      static_cast<long>(p.targetInfo.adapterId.HighPart),
+                      p.targetInfo.id);
+        if (key_in_csv(active_ids_csv, key_buf)) continue;
+
+        UINT32 w = 0, h = 0;
+        INT32 left = 0, top = 0;
+        const UINT32 sm = (p.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE)
+            ? p.sourceInfo.sourceModeInfoIdx
+            : p.sourceInfo.modeInfoIdx;
+        if (sm != DISPLAYCONFIG_PATH_MODE_IDX_INVALID && sm < g_saved_display_modes.size() &&
+            g_saved_display_modes[sm].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
+            w = g_saved_display_modes[sm].sourceMode.width;
+            h = g_saved_display_modes[sm].sourceMode.height;
+            left = g_saved_display_modes[sm].sourceMode.position.x;
+            top = g_saved_display_modes[sm].sourceMode.position.y;
+        }
+
+        char name_utf8[160]{};
+        DISPLAYCONFIG_TARGET_DEVICE_NAME tgt{};
+        tgt.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        tgt.header.size = sizeof(tgt);
+        tgt.header.adapterId = p.targetInfo.adapterId;
+        tgt.header.id = p.targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&tgt.header) == ERROR_SUCCESS &&
+            tgt.flags.friendlyNameFromEdid &&
+            tgt.monitorFriendlyDeviceName[0] != L'\0') {
+            WideCharToMultiByte(CP_UTF8, 0, tgt.monitorFriendlyDeviceName, -1, name_utf8, sizeof(name_utf8), nullptr, nullptr);
+        } else {
+            std::snprintf(name_utf8, sizeof(name_utf8), "Display %d", disp_num);
+        }
+
+        if (!json.empty()) json.push_back(',');
+        char item[256]{};
+        std::snprintf(
+            item,
+            sizeof(item),
+            "{\"index\":%u,\"id\":\"%s\",\"width\":%u,\"height\":%u,\"left\":%d,\"top\":%d,\"is_primary\":%s,\"is_virtual\":false,\"enabled\":false,\"name\":\"",
+            9000u + static_cast<unsigned>(disp_num),
+            key_buf,
+            w,
+            h,
+            left,
+            top,
+            (left == 0 && top == 0) ? "true" : "false"
+        );
+        json.append(item);
+        json_escape_append_local(json, name_utf8);
+        json.append("\"}");
+    }
+
+    if (json.size() >= out_cap) return -3;
+    std::memcpy(out_json_utf8, json.data(), json.size());
+    out_json_utf8[json.size()] = '\0';
+    return static_cast<int32_t>(json.size());
+}
+
+int32_t aether_display_set_enabled(const char* id_utf8, bool enabled) {
+    DWORD key_low = 0;
+    LONG key_high = 0;
+    UINT32 key_tid = 0;
+    if (!parse_display_key(id_utf8, &key_low, &key_high, &key_tid)) {
+        return -1;
+    }
+
+    std::lock_guard<std::mutex> lock(g_display_cfg_mu);
+    const UINT32 query_flags = QDC_ONLY_ACTIVE_PATHS | QDC_VIRTUAL_MODE_AWARE;
+    UINT32 path_cnt = 0, mode_cnt = 0;
+    if (GetDisplayConfigBufferSizes(query_flags, &path_cnt, &mode_cnt) != ERROR_SUCCESS || path_cnt == 0) {
+        return -2;
+    }
+    std::vector<DISPLAYCONFIG_PATH_INFO> cur_paths(path_cnt);
+    std::vector<DISPLAYCONFIG_MODE_INFO> cur_modes(mode_cnt);
+    if (QueryDisplayConfig(query_flags, &path_cnt, cur_paths.data(), &mode_cnt, cur_modes.data(), nullptr) != ERROR_SUCCESS) {
+        return -3;
+    }
+    cur_paths.resize(path_cnt);
+    cur_modes.resize(mode_cnt);
+
+    // Snapshot original topology on first modification so disconnect always restores everything
+    if (g_saved_display_paths.empty()) {
+        g_saved_display_paths = cur_paths;
+        g_saved_display_modes = cur_modes;
+    }
+
+    // Build filtered active path list from current + saved snapshot
+    std::vector<DISPLAYCONFIG_PATH_INFO> out_paths;
+    std::vector<DISPLAYCONFIG_MODE_INFO> out_modes;
+    auto append_path_with_modes = [&](const DISPLAYCONFIG_PATH_INFO& src_path,
+                                      const std::vector<DISPLAYCONFIG_MODE_INFO>& src_modes) {
+        DISPLAYCONFIG_PATH_INFO p = src_path;
+        p.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+        auto copy_mode = [&](UINT32 old_idx) -> UINT32 {
+            if (old_idx == DISPLAYCONFIG_PATH_MODE_IDX_INVALID || old_idx >= src_modes.size()) {
+                return DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            }
+            UINT32 new_idx = static_cast<UINT32>(out_modes.size());
+            out_modes.push_back(src_modes[old_idx]);
+            return new_idx;
+        };
+        if (p.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE) {
+            p.sourceInfo.sourceModeInfoIdx = copy_mode(p.sourceInfo.sourceModeInfoIdx);
+            p.targetInfo.targetModeInfoIdx = copy_mode(p.targetInfo.targetModeInfoIdx);
+        } else {
+            p.sourceInfo.modeInfoIdx = copy_mode(p.sourceInfo.modeInfoIdx);
+            p.targetInfo.modeInfoIdx = copy_mode(p.targetInfo.modeInfoIdx);
+        }
+        out_paths.push_back(p);
+    };
+
+    bool already_active = false;
+    for (const auto& p : cur_paths) {
+        bool is_target = path_matches_key(p, key_low, key_high, key_tid);
+        if (is_target) {
+            already_active = true;
+            if (!enabled) continue;
+        }
+        append_path_with_modes(p, cur_modes);
+    }
+
+    if (enabled && !already_active) {
+        bool found = false;
+        for (const auto& p : g_saved_display_paths) {
+            if (path_matches_key(p, key_low, key_high, key_tid)) {
+                append_path_with_modes(p, g_saved_display_modes);
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return -4;
+        }
+    }
+
+    // Safety guard: never turn off the last remaining active display
+    if (out_paths.empty()) {
+        std::fprintf(stderr, "[aether-vdd] Refusing to disable last active display (%s)\n", id_utf8);
+        return -10;
+    }
+
+    // Ensure at least one active source sits at (0, 0) as primary
+    bool has_origin = false;
+    for (const auto& p : out_paths) {
+        const UINT32 sm = (p.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE)
+            ? p.sourceInfo.sourceModeInfoIdx
+            : p.sourceInfo.modeInfoIdx;
+        if (sm != DISPLAYCONFIG_PATH_MODE_IDX_INVALID && sm < out_modes.size() &&
+            out_modes[sm].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
+            if (out_modes[sm].sourceMode.position.x == 0 && out_modes[sm].sourceMode.position.y == 0) {
+                has_origin = true;
+                break;
+            }
+        }
+    }
+    if (!has_origin) {
+        const UINT32 sm = (out_paths[0].flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE)
+            ? out_paths[0].sourceInfo.sourceModeInfoIdx
+            : out_paths[0].sourceInfo.modeInfoIdx;
+        if (sm != DISPLAYCONFIG_PATH_MODE_IDX_INVALID && sm < out_modes.size() &&
+            out_modes[sm].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
+            const LONG dx = out_modes[sm].sourceMode.position.x;
+            const LONG dy = out_modes[sm].sourceMode.position.y;
+            for (auto& m : out_modes) {
+                if (m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
+                    m.sourceMode.position.x -= dx;
+                    m.sourceMode.position.y -= dy;
+                }
+            }
+        }
+    }
+
+    LONG arc = SetDisplayConfig(
+        static_cast<UINT32>(out_paths.size()),
+        out_paths.data(),
+        static_cast<UINT32>(out_modes.size()),
+        out_modes.empty() ? nullptr : out_modes.data(),
+        SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_VIRTUAL_MODE_AWARE
+    );
+    std::fprintf(stderr, "[aether-vdd] SetDisplayEnabled(%s, %d) -> active=%zu rc=%ld\n",
+                 id_utf8, enabled ? 1 : 0, out_paths.size(), arc);
+    if (arc != ERROR_SUCCESS) {
+        return -static_cast<int32_t>(arc);
+    }
+
+    // Track whether all physical monitors from snapshot are now off
+    size_t physical_active = 0;
+    for (const auto& p : out_paths) {
+        bool is_vdd = g_vdd_attached &&
+                      p.targetInfo.id == g_vdd_out.TargetId &&
+                      p.targetInfo.adapterId.LowPart == g_vdd_out.AdapterLuid.LowPart &&
+                      p.targetInfo.adapterId.HighPart == g_vdd_out.AdapterLuid.HighPart;
+        if (!is_vdd) ++physical_active;
+    }
+    g_physical_blanked = (physical_active == 0 && g_vdd_attached);
     return 0;
 }
 

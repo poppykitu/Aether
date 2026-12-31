@@ -477,7 +477,6 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
             prev.vddScalePct != next.vddScalePct ||
             prev.vddResolution != next.vddResolution ||
             prev.useVdd != next.useVdd ||
-            prev.targetDisplayIndex != next.targetDisplayIndex ||
             prev.privacyBlankMonitors != next.privacyBlankMonitors ||
             prev.qualityPreset != next.qualityPreset ||
             prev.customBitrateMbps != next.customBitrateMbps
@@ -1302,39 +1301,62 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
                             )
                         }
                         M3ExpressiveSwitch(
-                            checked = cfg.useVdd,
+                            checked = if (hostDisplaysState.isNotEmpty()) hostVddAttachedState else cfg.useVdd,
                             onCheckedChange = { enabled ->
-                                pendingStreamConfig = cfg.copy(
-                                    useVdd = enabled,
-                                    privacyBlankMonitors = if (enabled) cfg.privacyBlankMonitors else false
-                                )
+                                if (hostDisplaysState.isNotEmpty()) {
+                                    val enabledCount = hostDisplaysState.count { it.enabled }
+                                    if (!enabled && hostVddAttachedState && enabledCount <= 1) {
+                                        Toast.makeText(this@AetherStreamActivity, "Phải giữ ít nhất 1 màn hình đang bật", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        hostVddAttachedState = enabled
+                                        if (!enabled) hostMonitorsBlankedState = false
+                                        AetherNative.nativeSetDisplayEnabled("vdd", true, enabled)
+                                        val updated = streamConfigState.copy(
+                                            useVdd = enabled,
+                                            privacyBlankMonitors = if (enabled) streamConfigState.privacyBlankMonitors else false
+                                        )
+                                        streamConfigState = updated
+                                        prefs.saveStreamConfig(updated)
+                                        pendingStreamConfig = pendingStreamConfig?.copy(
+                                            useVdd = enabled,
+                                            privacyBlankMonitors = if (enabled) pendingStreamConfig?.privacyBlankMonitors ?: false else false
+                                        )
+                                    }
+                                } else {
+                                    pendingStreamConfig = cfg.copy(
+                                        useVdd = enabled,
+                                        privacyBlankMonitors = if (enabled) cfg.privacyBlankMonitors else false
+                                    )
+                                }
                             }
                         )
                     }
 
                     if (hostDisplaysState.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val enabledCount = hostDisplaysState.count { it.enabled }
                             Text(
-                                if (hostDisplaysState.size > 1) {
-                                    "Chọn màn hình đang phát (${hostDisplaysState.size} màn hình)"
-                                } else {
-                                    "Màn hình khả dụng"
-                                },
+                                "Danh sách màn hình (${enabledCount}/${hostDisplaysState.size} đang bật) • chạm để chuyển phát",
                                 color = AetherColors.TextSecondary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium
                             )
                             hostDisplaysState.forEach { d ->
-                                val isActive = d.index == activeDisplayIndexState
+                                val isActive = d.enabled && d.index == activeDisplayIndexState
                                 Surface(
                                     onClick = {
+                                        if (!d.enabled) {
+                                            Toast.makeText(this@AetherStreamActivity, "Hãy bật màn hình này trước khi phát", Toast.LENGTH_SHORT).show()
+                                            return@Surface
+                                        }
                                         activeDisplayIndexState = d.index
                                         AetherNative.nativeSwitchDisplay(d.index)
-                                        val updated = streamConfigState.copy(
-                                            targetDisplayIndex = if (d.isVirtual) -1 else d.index
-                                        )
+                                        val newTarget = if (d.isVirtual) -1 else d.index
+                                        val updated = streamConfigState.copy(targetDisplayIndex = newTarget)
                                         streamConfigState = updated
                                         prefs.saveStreamConfig(updated)
+                                        // Keep pendingStreamConfig aligned so live switch never shows "Áp dụng cài đặt"
+                                        pendingStreamConfig = pendingStreamConfig?.copy(targetDisplayIndex = newTarget)
                                     },
                                     shape = RoundedCornerShape(12.dp),
                                     color = if (isActive) AetherColors.Primary.copy(alpha = 0.16f) else ComposeColor(0xFF131722),
@@ -1345,38 +1367,60 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                             Text(
                                                 d.name,
-                                                color = if (isActive) AetherColors.Primary else AetherColors.TextPrimary,
+                                                color = when {
+                                                    !d.enabled -> AetherColors.TextSecondary.copy(alpha = 0.65f)
+                                                    isActive -> AetherColors.Primary
+                                                    else -> AetherColors.TextPrimary
+                                                },
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1
                                             )
                                             val tag = when {
-                                                d.isVirtual -> "Màn hình ảo"
-                                                d.isPrimary -> "Màn hình chính"
-                                                else -> "Màn hình phụ"
+                                                d.isVirtual -> "Ảo"
+                                                d.isPrimary -> "Chính"
+                                                else -> "Phụ"
+                                            }
+                                            val stateLabel = when {
+                                                !d.enabled -> "Đang tắt"
+                                                isActive -> "Đang phát"
+                                                else -> "Đang bật"
                                             }
                                             Text(
-                                                "${d.width}×${d.height} • $tag",
-                                                color = AetherColors.TextSecondary,
+                                                "${d.width}×${d.height} • $tag • $stateLabel",
+                                                color = if (isActive) AetherColors.Primary.copy(alpha = 0.9f) else AetherColors.TextSecondary,
                                                 fontSize = 10.sp,
                                                 fontFamily = FontFamily.Monospace
                                             )
                                         }
-                                        if (isActive) {
-                                            Text(
-                                                "Đang phát",
-                                                color = AetherColors.Primary,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
+                                        M3ExpressiveSwitch(
+                                            checked = d.enabled,
+                                            onCheckedChange = { enableTarget ->
+                                                if (!enableTarget && d.enabled && enabledCount <= 1) {
+                                                    Toast.makeText(this@AetherStreamActivity, "Phải giữ ít nhất 1 màn hình đang bật", Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    hostDisplaysState = hostDisplaysState.map {
+                                                        if (it.id == d.id && it.isVirtual == d.isVirtual) it.copy(enabled = enableTarget) else it
+                                                    }
+                                                    if (d.isVirtual) {
+                                                        hostVddAttachedState = enableTarget
+                                                        if (!enableTarget) hostMonitorsBlankedState = false
+                                                    }
+                                                    AetherNative.nativeSetDisplayEnabled(
+                                                        d.id.ifBlank { if (d.isVirtual) "vdd" else "" },
+                                                        d.isVirtual,
+                                                        enableTarget
+                                                    )
+                                                }
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -1390,16 +1434,14 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text(
-                                "Tắt màn hình thật (Riêng tư)",
+                                "Tắt tất cả màn hình thật (Riêng tư)",
                                 color = if (cfg.useVdd || hostVddAttachedState) AetherColors.TextPrimary else AetherColors.TextSecondary,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
                                 if (hostVddAttachedState) {
-                                    "Chạm để tắt/bật ngay màn hình thật, tự bật lại khi ngắt."
-                                } else if (cfg.useVdd) {
-                                    "Chỉ giữ màn hình ảo khi stream, tự bật lại khi ngắt kết nối."
+                                    "Tắt/bật toàn bộ màn hình thật ngay lập tức."
                                 } else {
                                     "Cần bật màn hình ảo (VDD) để sử dụng."
                                 },
@@ -1416,7 +1458,7 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
                                     val updated = streamConfigState.copy(privacyBlankMonitors = enabled)
                                     streamConfigState = updated
                                     prefs.saveStreamConfig(updated)
-                                    pendingStreamConfig = cfg.copy(privacyBlankMonitors = enabled)
+                                    pendingStreamConfig = pendingStreamConfig?.copy(privacyBlankMonitors = enabled)
                                 } else if (cfg.useVdd) {
                                     pendingStreamConfig = cfg.copy(privacyBlankMonitors = enabled)
                                 }
@@ -2575,13 +2617,15 @@ class AetherStreamActivity : ComponentActivity(), SurfaceHolder.Callback, Aether
                 parsed.add(
                     HostDisplayInfo(
                         index = obj.optInt("index", i),
+                        id = obj.optString("id", ""),
                         name = obj.optString("name", "Display ${i + 1}"),
                         width = obj.optInt("width", 0),
                         height = obj.optInt("height", 0),
                         left = obj.optInt("left", 0),
                         top = obj.optInt("top", 0),
                         isPrimary = obj.optBoolean("is_primary", false),
-                        isVirtual = obj.optBoolean("is_virtual", false)
+                        isVirtual = obj.optBoolean("is_virtual", false),
+                        enabled = obj.optBoolean("enabled", true)
                     )
                 )
             }

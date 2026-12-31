@@ -16,8 +16,8 @@ use aether_proto::{
     PacketHeader, PacketType, ReliableControlChannel, Route, TransportCipher, VideoCodec,
 };
 use aether_win_native::{
-    clipboard_set_text, list_displays_json, AetherCodec, AudioLoopback, AudioPlayer, DxgiCapture,
-    InputInjector, TabletModeGuard, VideoEncoder,
+    clipboard_set_text, list_displays_json, set_display_enabled, AetherCodec, AudioLoopback,
+    AudioPlayer, DxgiCapture, InputInjector, TabletModeGuard, VideoEncoder,
 };
 use std::net::SocketAddr;
 use std::sync::{
@@ -384,7 +384,7 @@ pub async fn run_session(
     // the exact VDD + DXGI pipeline while UDP punching is still running.
     prewarm.remember_client_spec(&sess.from_device_id, target_spec);
 
-    let (vdd, mut output_idx, vdd_attached, mut monitors_blanked, _tablet_mode_guard, mut capture) =
+    let (vdd, mut output_idx, mut vdd_attached, mut monitors_blanked, _tablet_mode_guard, mut capture) =
         if let Some(warm) = prewarm.take_for_session(sess.session_id, target_spec).await {
             (
                 warm.vdd,
@@ -490,6 +490,7 @@ pub async fn run_session(
         output_idx,
         vdd_attached,
         monitors_blanked,
+        target_spec,
     )
     .await;
     let audio_stop = Arc::new(AtomicBool::new(false));
@@ -620,8 +621,9 @@ pub async fn run_session(
                 &vdd,
                 &mut capture,
                 &mut output_idx,
-                vdd_attached,
+                &mut vdd_attached,
                 &mut monitors_blanked,
+                target_spec,
                 &mut encoder_device_key,
                 &pkt_seq,
                 ihdr,
@@ -909,10 +911,26 @@ async fn send_display_list(
     active_index: u32,
     vdd_attached: bool,
     monitors_blanked: bool,
+    target_spec: PrewarmSpec,
 ) {
-    let displays: Vec<DisplayInfo> = list_displays_json()
+    let mut displays: Vec<DisplayInfo> = list_displays_json()
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
+    // Always include Aether Virtual Display in Display Manager so client can toggle it ON/OFF individually
+    if !vdd_attached && !displays.iter().any(|d| d.is_virtual) {
+        displays.push(DisplayInfo {
+            index: 9999,
+            id: "vdd".into(),
+            name: "Aether Virtual Display".into(),
+            width: target_spec.width,
+            height: target_spec.height,
+            left: 0,
+            top: 0,
+            is_primary: false,
+            is_virtual: true,
+            enabled: false,
+        });
+    }
     let msg = ControlMessage::DisplayList {
         displays,
         active_index,
@@ -941,8 +959,9 @@ async fn handle_client_packet(
     vdd: &WinVirtualDisplay,
     capture: &mut DxgiCaptureSource,
     output_idx: &mut u32,
-    vdd_attached: bool,
+    vdd_attached: &mut bool,
     monitors_blanked: &mut bool,
+    target_spec: PrewarmSpec,
     encoder_device_key: &mut Option<(usize, u32, u32)>,
     pkt_seq: &AtomicU32,
     hdr: PacketHeader,
@@ -1034,8 +1053,9 @@ async fn handle_client_packet(
                                     sess,
                                     pkt_seq,
                                     *output_idx,
-                                    vdd_attached,
+                                    *vdd_attached,
                                     *monitors_blanked,
+                                    target_spec,
                                 )
                                 .await;
                             }
@@ -1062,17 +1082,39 @@ async fn handle_client_packet(
                                     sess,
                                     pkt_seq,
                                     *output_idx,
-                                    vdd_attached,
+                                    *vdd_attached,
                                     *monitors_blanked,
+                                    target_spec,
                                 )
                                 .await;
                             }
                             ControlMessage::SetPrivacyBlank { enabled } => {
-                                if vdd_attached {
+                                if *vdd_attached {
                                     match vdd.set_physical_monitors_enabled(!*enabled) {
                                         Ok(()) => {
                                             *monitors_blanked = *enabled;
                                             info!("Client toggled privacy blank monitors -> {enabled}");
+                                            // Topology change may shift VDD's DXGI output index and desktop rect
+                                            let new_vdd_idx = unsafe {
+                                                aether_win_native::aether_vdd_get_dxgi_output_index()
+                                            };
+                                            if new_vdd_idx >= 0 {
+                                                let target = new_vdd_idx as u32;
+                                                if target != *output_idx {
+                                                    if let Some(new_cap) = DxgiCaptureSource::new(target) {
+                                                        *encoder = None;
+                                                        *encoder_device_key = None;
+                                                        *capture = new_cap;
+                                                        *output_idx = target;
+                                                        *force_idr_pending = true;
+                                                        info!("Rebound capture to VDD output_idx={target} after privacy toggle");
+                                                    }
+                                                }
+                                            }
+                                            if let Some((l, t, r, b)) = capture.desktop_rect() {
+                                                injector.set_display_rect(l, t, r, b);
+                                                info!("Mouse rect updated after privacy toggle: ({l},{t}) -> ({r},{b})");
+                                            }
                                         }
                                         Err(e) => {
                                             warn!("Failed to toggle privacy blank monitors ({enabled}): {e}");
@@ -1084,8 +1126,100 @@ async fn handle_client_packet(
                                     sess,
                                     pkt_seq,
                                     *output_idx,
-                                    vdd_attached,
+                                    *vdd_attached,
                                     *monitors_blanked,
+                                    target_spec,
+                                )
+                                .await;
+                            }
+                            ControlMessage::SetDisplayEnabled {
+                                id,
+                                is_virtual,
+                                enabled,
+                            } => {
+                                if *is_virtual {
+                                    if *enabled && !*vdd_attached {
+                                        if let Some(new_idx) =
+                                            vdd.attach_spec(&target_spec.display_spec(), injector)
+                                        {
+                                            *vdd_attached = true;
+                                            info!("Live-attached VDD at output_idx={new_idx}");
+                                        } else {
+                                            warn!("Live attach VDD failed");
+                                        }
+                                    } else if !*enabled && *vdd_attached {
+                                        // Always restore physical monitors before detaching VDD
+                                        if *monitors_blanked {
+                                            let _ = vdd.set_physical_monitors_enabled(true);
+                                            *monitors_blanked = false;
+                                        }
+                                        let cur_vdd_idx = unsafe {
+                                            aether_win_native::aether_vdd_get_dxgi_output_index()
+                                        };
+                                        vdd.detach_active();
+                                        *vdd_attached = false;
+                                        info!("Live-detached VDD");
+                                        if cur_vdd_idx >= 0 && *output_idx == cur_vdd_idx as u32 {
+                                            if let Some(new_cap) = DxgiCaptureSource::new(0) {
+                                                *encoder = None;
+                                                *encoder_device_key = None;
+                                                *capture = new_cap;
+                                                *output_idx = 0;
+                                                *force_idr_pending = true;
+                                                if let Some((l, t, r, b)) = capture.desktop_rect() {
+                                                    injector.set_display_rect(l, t, r, b);
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    match set_display_enabled(id, *enabled) {
+                                        Ok(()) => {
+                                            info!("Client toggled physical display '{id}' -> {enabled}");
+                                            // Rebind capture if active output index shifted or was disabled
+                                            let active_list: Vec<DisplayInfo> = list_displays_json()
+                                                .and_then(|j| serde_json::from_str(&j).ok())
+                                                .unwrap_or_default();
+                                            let physical_on = active_list
+                                                .iter()
+                                                .filter(|d| !d.is_virtual && d.enabled)
+                                                .count();
+                                            *monitors_blanked = *vdd_attached && physical_on == 0;
+                                            let still_valid = active_list
+                                                .iter()
+                                                .any(|d| d.enabled && d.index == *output_idx);
+                                            if !still_valid {
+                                                if let Some(fallback) =
+                                                    active_list.iter().find(|d| d.enabled)
+                                                {
+                                                    if let Some(new_cap) =
+                                                        DxgiCaptureSource::new(fallback.index)
+                                                    {
+                                                        *encoder = None;
+                                                        *encoder_device_key = None;
+                                                        *capture = new_cap;
+                                                        *output_idx = fallback.index;
+                                                        *force_idr_pending = true;
+                                                    }
+                                                }
+                                            }
+                                            if let Some((l, t, r, b)) = capture.desktop_rect() {
+                                                injector.set_display_rect(l, t, r, b);
+                                            }
+                                        }
+                                        Err(rc) => {
+                                            warn!("Failed to toggle physical display '{id}' -> {enabled} (rc={rc})");
+                                        }
+                                    }
+                                }
+                                send_display_list(
+                                    sock,
+                                    sess,
+                                    pkt_seq,
+                                    *output_idx,
+                                    *vdd_attached,
+                                    *monitors_blanked,
+                                    target_spec,
                                 )
                                 .await;
                             }

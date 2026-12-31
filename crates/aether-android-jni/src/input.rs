@@ -1,7 +1,8 @@
+use crate::jstr;
 use crate::session::{CONTROL_TX, FORCE_IDR_REQ, INPUT_TX, MIC_TX, SESSION_ACTIVE};
 use aether_proto::ControlMessage;
 use aether_proto::{ControllerKind, GamepadState, InputEvent};
-use jni::objects::{JByteArray, JClass};
+use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jfloat, jint};
 use jni::JNIEnv;
 use std::sync::atomic::Ordering;
@@ -186,6 +187,26 @@ pub extern "system" fn Java_app_aether_stream_AetherNative_nativeSetPrivacyBlank
     if let Ok(guard) = CONTROL_TX.lock() {
         if let Some(ref tx) = *guard {
             let _ = tx.send(ControlMessage::SetPrivacyBlank {
+                enabled: enabled != 0,
+            });
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_aether_stream_AetherNative_nativeSetDisplayEnabled<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    id: JString<'local>,
+    is_virtual: jboolean,
+    enabled: jboolean,
+) {
+    let display_id = jstr(&mut env, &id);
+    if let Ok(guard) = CONTROL_TX.lock() {
+        if let Some(ref tx) = *guard {
+            let _ = tx.send(ControlMessage::SetDisplayEnabled {
+                id: display_id,
+                is_virtual: is_virtual != 0,
                 enabled: enabled != 0,
             });
         }

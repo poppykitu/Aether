@@ -277,15 +277,16 @@ static void json_escape_append(std::string& out, const char* s) {
     }
 }
 
-static bool lookup_friendly_monitor_name(const wchar_t* gdi_device_name, char* out_utf8, int out_cap) {
-    if (!gdi_device_name || !out_utf8 || out_cap <= 0) return false;
+static bool lookup_display_info_by_gdi(const wchar_t* gdi_device_name, char* out_name, int out_name_cap, char* out_id, int out_id_cap) {
+    if (!gdi_device_name) return false;
+    const UINT32 qflags = QDC_ONLY_ACTIVE_PATHS | QDC_VIRTUAL_MODE_AWARE;
     UINT path_cnt = 0, mode_cnt = 0;
-    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_cnt, &mode_cnt) != ERROR_SUCCESS) {
+    if (GetDisplayConfigBufferSizes(qflags, &path_cnt, &mode_cnt) != ERROR_SUCCESS) {
         return false;
     }
     std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_cnt);
     std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_cnt);
-    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_cnt, paths.data(), &mode_cnt, modes.data(), nullptr) != ERROR_SUCCESS) {
+    if (QueryDisplayConfig(qflags, &path_cnt, paths.data(), &mode_cnt, modes.data(), nullptr) != ERROR_SUCCESS) {
         return false;
     }
     for (const auto& p : paths) {
@@ -297,17 +298,26 @@ static bool lookup_friendly_monitor_name(const wchar_t* gdi_device_name, char* o
         if (DisplayConfigGetDeviceInfo(&src.header) != ERROR_SUCCESS) continue;
         if (wcscmp(src.viewGdiDeviceName, gdi_device_name) != 0) continue;
 
+        if (out_id && out_id_cap > 0) {
+            std::snprintf(out_id, out_id_cap, "%lu_%ld_%u",
+                          static_cast<unsigned long>(p.targetInfo.adapterId.LowPart),
+                          static_cast<long>(p.targetInfo.adapterId.HighPart),
+                          p.targetInfo.id);
+        }
+
         DISPLAYCONFIG_TARGET_DEVICE_NAME tgt{};
         tgt.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
         tgt.header.size = sizeof(tgt);
         tgt.header.adapterId = p.targetInfo.adapterId;
         tgt.header.id = p.targetInfo.id;
-        if (DisplayConfigGetDeviceInfo(&tgt.header) == ERROR_SUCCESS &&
+        if (out_name && out_name_cap > 0 &&
+            DisplayConfigGetDeviceInfo(&tgt.header) == ERROR_SUCCESS &&
             tgt.flags.friendlyNameFromEdid &&
             tgt.monitorFriendlyDeviceName[0] != L'\0') {
-            int n = WideCharToMultiByte(CP_UTF8, 0, tgt.monitorFriendlyDeviceName, -1, out_utf8, out_cap, nullptr, nullptr);
+            int n = WideCharToMultiByte(CP_UTF8, 0, tgt.monitorFriendlyDeviceName, -1, out_name, out_name_cap, nullptr, nullptr);
             return n > 1;
         }
+        return false;
     }
     return false;
 }
@@ -322,7 +332,8 @@ int32_t aether_list_displays(char* out_json_utf8, uint32_t out_cap) {
     }
     const int32_t vdd_idx = aether_vdd_get_dxgi_output_index();
     std::string json;
-    json.reserve(512);
+    std::string active_ids_csv;
+    json.reserve(768);
     json.push_back('[');
     bool first = true;
     int display_num = 0;
@@ -348,9 +359,12 @@ int32_t aether_list_displays(char* out_json_utf8, uint32_t out_cap) {
             const bool is_virtual = (vdd_idx >= 0 && static_cast<uint32_t>(vdd_idx) == packed_idx);
 
             char name_utf8[160]{};
+            char id_utf8[64]{};
+            bool got_name = lookup_display_info_by_gdi(desc.DeviceName, name_utf8, sizeof(name_utf8), id_utf8, sizeof(id_utf8));
             if (is_virtual) {
                 std::snprintf(name_utf8, sizeof(name_utf8), "Aether Virtual Display");
-            } else if (!lookup_friendly_monitor_name(desc.DeviceName, name_utf8, sizeof(name_utf8))) {
+                if (!id_utf8[0]) std::snprintf(id_utf8, sizeof(id_utf8), "vdd");
+            } else if (!got_name) {
                 char gdi_utf8[96]{};
                 WideCharToMultiByte(CP_UTF8, 0, desc.DeviceName, -1, gdi_utf8, sizeof(gdi_utf8), nullptr, nullptr);
                 if (gdi_utf8[0] != '\0') {
@@ -359,15 +373,20 @@ int32_t aether_list_displays(char* out_json_utf8, uint32_t out_cap) {
                     std::snprintf(name_utf8, sizeof(name_utf8), "Display %d", display_num);
                 }
             }
+            if (id_utf8[0]) {
+                if (!active_ids_csv.empty()) active_ids_csv.push_back(',');
+                active_ids_csv.append(id_utf8);
+            }
 
             if (!first) json.push_back(',');
             first = false;
-            char item[256]{};
+            char item[320]{};
             std::snprintf(
                 item,
                 sizeof(item),
-                "{\"index\":%u,\"width\":%ld,\"height\":%ld,\"left\":%ld,\"top\":%ld,\"is_primary\":%s,\"is_virtual\":%s,\"name\":\"",
+                "{\"index\":%u,\"id\":\"%s\",\"width\":%ld,\"height\":%ld,\"left\":%ld,\"top\":%ld,\"is_primary\":%s,\"is_virtual\":%s,\"enabled\":true,\"name\":\"",
                 packed_idx,
+                id_utf8,
                 w,
                 h,
                 desc.DesktopCoordinates.left,
@@ -382,6 +401,14 @@ int32_t aether_list_displays(char* out_json_utf8, uint32_t out_cap) {
         }
         adapter.Reset();
     }
+
+    char disabled_buf[4096]{};
+    int32_t dlen = aether_display_get_saved_disabled_json(active_ids_csv.c_str(), disabled_buf, sizeof(disabled_buf));
+    if (dlen > 0) {
+        if (!first) json.push_back(',');
+        json.append(disabled_buf, static_cast<size_t>(dlen));
+    }
+
     json.push_back(']');
     if (json.size() >= out_cap) return -3;
     std::memcpy(out_json_utf8, json.data(), json.size());

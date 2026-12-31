@@ -206,6 +206,9 @@ pub struct DecoderCapabilities {
 pub struct DisplayInfo {
     /// Packed DXGI index `(adapter_idx << 16) | out_idx`.
     pub index: u32,
+    /// Stable topology key (`<adapterLow>_<adapterHigh>_<targetId>`) or `"vdd"`.
+    #[serde(default)]
+    pub id: String,
     pub name: String,
     pub width: u32,
     pub height: u32,
@@ -213,6 +216,8 @@ pub struct DisplayInfo {
     pub top: i32,
     pub is_primary: bool,
     pub is_virtual: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -416,6 +421,12 @@ pub enum ControlMessage {
     },
     /// Client toggles privacy blanking of physical monitors while VDD is active.
     SetPrivacyBlank {
+        enabled: bool,
+    },
+    /// Client enables or disables an individual display (physical monitor or VDD).
+    SetDisplayEnabled {
+        id: String,
+        is_virtual: bool,
         enabled: bool,
     },
 }

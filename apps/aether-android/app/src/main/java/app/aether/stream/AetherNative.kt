@@ -72,6 +72,7 @@ object AetherNative {
     external fun nativeRequestIdr()
     external fun nativeSwitchDisplay(outputIndex: Int)
     external fun nativeSetPrivacyBlank(enabled: Boolean)
+    external fun nativeSetDisplayEnabled(id: String, isVirtual: Boolean, enabled: Boolean)
     external fun nativeRefreshDisplays()
     external fun nativeStopSession()
 

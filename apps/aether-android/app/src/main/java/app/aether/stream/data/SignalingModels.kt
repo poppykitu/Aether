@@ -109,13 +109,15 @@ data class NetworkProbeResult(
 
 data class HostDisplayInfo(
     val index: Int,
+    val id: String = "",
     val name: String,
     val width: Int,
     val height: Int,
     val left: Int = 0,
     val top: Int = 0,
     val isPrimary: Boolean = false,
-    val isVirtual: Boolean = false
+    val isVirtual: Boolean = false,
+    val enabled: Boolean = true
 )
 
 data class StreamConfig(

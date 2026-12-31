@@ -82,6 +82,7 @@ extern "C" {
     pub fn aether_vdd_ping();
     pub fn aether_vdd_detach(display_id: u32) -> i32;
     pub fn aether_vdd_set_physical_monitors(enabled: bool) -> i32;
+    pub fn aether_display_set_enabled(id_utf8: *const c_char, enabled: bool) -> i32;
 
     pub fn aether_list_displays(out_json_utf8: *mut c_char, out_cap: u32) -> i32;
     pub fn aether_capture_create(output_index: u32) -> *mut AetherCaptureCtx;
@@ -517,6 +518,17 @@ impl AudioPlayer {
     pub fn write_i16(&mut self, pcm: &[i16]) -> i32 {
         let frames = (pcm.len() / self.channels as usize) as u32;
         unsafe { aether_audio_render_write_i16(self.ctx, pcm.as_ptr(), frames) }
+    }
+}
+
+/// Enables or disables a single physical monitor identified by `<adapterLow>_<adapterHigh>_<targetId>`.
+pub fn set_display_enabled(id: &str, enabled: bool) -> Result<(), i32> {
+    let c_id = CString::new(id).map_err(|_| -1)?;
+    let rc = unsafe { aether_display_set_enabled(c_id.as_ptr(), enabled) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(rc)
     }
 }
 

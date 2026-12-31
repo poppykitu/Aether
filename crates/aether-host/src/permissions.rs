@@ -44,7 +44,9 @@ impl PermissionGate {
             | ControlMessage::RequestKeyframe
             | ControlMessage::ListDisplays
             | ControlMessage::DisplayList { .. } => true,
-            ControlMessage::SwitchDisplay { .. } | ControlMessage::SetPrivacyBlank { .. } => {
+            ControlMessage::SwitchDisplay { .. }
+            | ControlMessage::SetPrivacyBlank { .. }
+            | ControlMessage::SetDisplayEnabled { .. } => {
                 self.permissions.contains(ClientPermissions::VIEW_STREAM)
             }
         }

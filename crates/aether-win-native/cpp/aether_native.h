@@ -37,6 +37,10 @@ bool aether_vdd_get_desktop_rect(int32_t* left, int32_t* top, int32_t* right, in
 void aether_vdd_ping(void);
 int32_t aether_vdd_detach(uint32_t display_id);
 int32_t aether_vdd_set_physical_monitors(bool enabled);
+/// Enables or disables a single physical monitor identified by "<adapterLow>_<adapterHigh>_<targetId>".
+int32_t aether_display_set_enabled(const char* id_utf8, bool enabled);
+/// Appends JSON objects for saved physical monitors not currently listed in `active_ids_csv`.
+int32_t aether_display_get_saved_disabled_json(const char* active_ids_csv, char* out_json_utf8, uint32_t out_cap);
 
 // --- DXGI Desktop Duplication Capture (Zero-Copy ID3D11Texture2D) ---
 /// Enumerates active DXGI display outputs as UTF-8 JSON array.
