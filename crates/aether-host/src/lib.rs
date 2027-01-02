@@ -1,6 +1,7 @@
 pub mod abr;
 pub mod capture;
 pub mod ipc;
+pub mod keypair_store;
 pub mod permissions;
 pub mod runtime;
 pub mod security;

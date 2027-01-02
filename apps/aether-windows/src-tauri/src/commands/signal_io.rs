@@ -15,9 +15,24 @@ pub(crate) fn spawn_signal_io(
     let (tx, mut rx) = mpsc::unbounded_channel::<SignalMsg>();
 
     tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            if ws_tx.send(&msg).await.is_err() {
-                break;
+        let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(25));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        heartbeat.tick().await;
+        loop {
+            tokio::select! {
+                maybe_msg = rx.recv() => {
+                    let Some(msg) = maybe_msg else {
+                        break;
+                    };
+                    if ws_tx.send(&msg).await.is_err() {
+                        break;
+                    }
+                }
+                _ = heartbeat.tick() => {
+                    if ws_tx.ping().await.is_err() {
+                        break;
+                    }
+                }
             }
         }
     });

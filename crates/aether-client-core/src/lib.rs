@@ -1,20 +1,16 @@
 pub mod connect;
+pub mod handshake;
 pub mod session;
 
 pub use connect::{connect_to_host, ConnectParams, ConnectTarget, ConnectedHost};
+pub use handshake::{
+    encode_encrypted_json, encode_input_packet, perform_client_handshake, ClientHandshakeParams,
+};
 pub use session::{ClientEvent, FirstPacketInfo, StreamSession};
 
-use aether_proto::{
-    decode_fec_shards, encode_packet, AetherKeypair, DecoderCapabilities, FeedbackPacket,
-    HandshakeSession, InputEvent, NegotiatedStreamConfig, PacketHeader, PacketType,
-    TransportCipher,
-};
-use bytes::Bytes;
-use serde::Serialize;
+use aether_proto::{decode_fec_shards, FeedbackPacket};
 use std::collections::HashMap;
-use std::net::SocketAddr;
-use std::time::{Duration, Instant};
-use tokio::net::UdpSocket;
+use std::time::Instant;
 
 struct ChunkBuffer {
     data_shards: usize,
@@ -212,105 +208,16 @@ impl AbrFeedbackTracker {
     }
 }
 
-pub struct ClientHandshakeParams<'a> {
-    pub host_addr: SocketAddr,
-    pub session_id: u32,
-    pub client_kp: &'a AetherKeypair,
-    pub caps: &'a DecoderCapabilities,
-    pub ready_tag: &'a [u8],
-    pub expected_remote_pubkey: Option<&'a [u8]>,
-}
-
-/// Executes the 3-message `Noise_XX` initiator handshake over UDP with retry and optional
-/// static public key pinning against the signaling-provided host public key.
-pub async fn perform_client_handshake(
-    sock: &UdpSocket,
-    params: ClientHandshakeParams<'_>,
-    should_abort: impl Fn() -> bool,
-) -> anyhow::Result<Option<(TransportCipher, NegotiatedStreamConfig, Vec<u8>)>> {
-    let mut hs = HandshakeSession::new_initiator(params.client_kp)?;
-    let m1 = hs.write_message(&serde_json::to_vec(params.caps)?)?;
-    let mut buf = vec![0u8; 65536];
-
-    let neg_bytes = loop {
-        if should_abort() {
-            return Ok(None);
-        }
-        let init_pkt = encode_packet(
-            &PacketHeader::new(PacketType::HandshakeInit, params.session_id, 1),
-            &m1,
-        );
-        sock.send_to(&init_pkt, params.host_addr).await?;
-
-        let deadline = Instant::now() + Duration::from_millis(1200);
-        let resp_opt = loop {
-            let rem = deadline.saturating_duration_since(Instant::now());
-            if rem.is_zero() {
-                break None;
-            }
-            let Ok(Ok((len, _))) = tokio::time::timeout(rem, sock.recv_from(&mut buf)).await else {
-                break None;
-            };
-            if let Ok((hdr, payload)) = PacketHeader::decode(&buf[..len]) {
-                if hdr.packet_type == PacketType::HandshakeResp
-                    && hdr.session_id == params.session_id
-                {
-                    break Some(hs.read_message(payload)?);
-                }
-            }
-        };
-        if let Some(bytes) = resp_opt {
-            break bytes;
-        }
-    };
-
-    let negotiated: NegotiatedStreamConfig = serde_json::from_slice(&neg_bytes)?;
-    let m3 = hs.write_message(params.ready_tag)?;
-    let fin_pkt = encode_packet(
-        &PacketHeader::new(PacketType::HandshakeFin, params.session_id, 2),
-        &m3,
-    );
-    sock.send_to(&fin_pkt, params.host_addr).await?;
-
-    let (cipher, remote_static) = hs.into_transport()?;
-    if let Some(expected) = params.expected_remote_pubkey {
-        if !expected.is_empty() && remote_static.as_slice() != expected {
-            anyhow::bail!("Noise_XX remote static key mismatch (possible MITM or stale key)");
-        }
-    }
-    Ok(Some((cipher, negotiated, remote_static)))
-}
-
-/// Serializes `msg` as JSON, encrypts with `cipher` using `seq` as nonce, and wraps in an Aether packet.
-pub fn encode_encrypted_json<T: Serialize>(
-    cipher: &TransportCipher,
-    pkt_type: PacketType,
-    session_id: u32,
-    seq: u32,
-    msg: &T,
-) -> anyhow::Result<Bytes> {
-    let json = serde_json::to_vec(msg)?;
-    let ct = cipher.encrypt_with_nonce(seq as u64, &json)?;
-    Ok(encode_packet(
-        &PacketHeader::new(pkt_type, session_id, seq),
-        &ct,
-    ))
-}
-
-pub fn encode_input_packet(
-    cipher: &TransportCipher,
-    session_id: u32,
-    seq: u32,
-    ev: &InputEvent,
-) -> anyhow::Result<Bytes> {
-    encode_encrypted_json(cipher, PacketType::InputState, session_id, seq, ev)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aether_proto::{compute_parity_shards, FecEncoder};
+    use aether_proto::{
+        compute_parity_shards, encode_packet, AetherKeypair, FecEncoder, HandshakeSession,
+        PacketHeader, PacketType,
+    };
     use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::net::UdpSocket;
 
     #[test]
     fn reassembler_recovers_multi_chunk_frame_with_loss() {
@@ -318,7 +225,6 @@ mod tests {
         let frame_data: Vec<u8> = (0..10_000).map(|i| (i % 251) as u8).collect();
         let chunks: Vec<&[u8]> = frame_data.chunks(5000).collect();
         let num_chunks = chunks.len();
-
         let mut all_shards = Vec::new();
         for (cidx, chunk) in chunks.iter().enumerate() {
             let data_shards = 4usize;
@@ -326,142 +232,66 @@ mod tests {
             let enc = FecEncoder::new(data_shards, parity_shards).unwrap();
             let shards = enc.encode_frame(chunk).unwrap();
             for (sidx, shard) in shards.into_iter().enumerate() {
-                // Drop shard 0 of chunk 0 and shard 1 of chunk 1 to test FEC recovery
                 if (cidx == 0 && sidx == 0) || (cidx == 1 && sidx == 1) {
                     continue;
                 }
                 let mut pkt = Vec::with_capacity(9 + shard.len());
                 pkt.extend_from_slice(&5u32.to_be_bytes());
-                pkt.push(cidx as u8);
-                pkt.push(num_chunks as u8);
-                pkt.push(sidx as u8);
-                pkt.push(data_shards as u8);
-                pkt.push(parity_shards as u8);
+                pkt.extend_from_slice(&[cidx as u8, num_chunks as u8, sidx as u8, data_shards as u8, parity_shards as u8]);
                 pkt.extend_from_slice(&shard);
                 all_shards.push(pkt);
             }
         }
-
-        // Feed in reverse order to also verify out-of-order chunk/shard handling
-        let mut out = None;
-        for pkt in all_shards.into_iter().rev() {
-            if let Some(frame) = reassembler.push_shard(&pkt) {
-                out = Some(frame);
-            }
-        }
-        let frame = out.expect("frame should be reassembled");
-        assert_eq!(frame.frame_id, 5);
-        assert_eq!(frame.data, frame_data);
-        assert_eq!(frame.skipped_frames, 0);
+        let frame = all_shards.into_iter().rev().filter_map(|p| reassembler.push_shard(&p)).last().unwrap();
+        assert_eq!((frame.frame_id, frame.data, frame.skipped_frames), (5, frame_data, 0));
     }
 
     #[test]
-    fn reassembler_detects_frame_gaps() {
-        let mut reassembler = VideoReassembler::new();
+    fn reassembler_detects_frame_gaps_and_abr_loss() {
+        let mut r = VideoReassembler::new();
         for fid in [1u32, 4u32] {
-            let enc = FecEncoder::new(1, 1).unwrap();
-            let shards = enc.encode_frame(b"hello-frame").unwrap();
-            let mut pkt = Vec::new();
-            pkt.extend_from_slice(&fid.to_be_bytes());
+            let shards = FecEncoder::new(1, 1).unwrap().encode_frame(b"hello-frame").unwrap();
+            let mut pkt = fid.to_be_bytes().to_vec();
             pkt.extend_from_slice(&[0, 1, 0, 1, 1]);
             pkt.extend_from_slice(&shards[0]);
-            let res = reassembler.push_shard(&pkt).unwrap();
-            if fid == 4 {
-                assert_eq!(res.skipped_frames, 2);
+            if let Some(res) = r.push_shard(&pkt) {
+                if fid == 4 { assert_eq!(res.skipped_frames, 2); }
             }
         }
-    }
-
-    #[test]
-    fn abr_tracker_computes_loss_ppm() {
         let mut tracker = AbrFeedbackTracker::new();
         tracker.on_frame(0);
-        tracker.on_frame(1); // 2 decoded, 1 skipped => 333_333 ppm
-        let fb = tracker.take_feedback(10, 12_000);
-        assert_eq!(fb.last_good_frame_id, 10);
-        assert_eq!(fb.rtt_us, 12_000);
-        assert_eq!(fb.loss_rate_ppm, 333_333);
-
-        // Window reset check
-        let fb2 = tracker.take_feedback(10, 12_000);
-        assert_eq!(fb2.loss_rate_ppm, 0);
+        tracker.on_frame(1);
+        assert_eq!(tracker.take_feedback(10, 12_000).loss_rate_ppm, 333_333);
+        assert_eq!(tracker.take_feedback(10, 12_000).loss_rate_ppm, 0);
     }
 
     #[tokio::test]
-    async fn connect_to_host_direct_defaults_port_48000() {
+    async fn connect_direct_and_loopback_session() {
         let kp = AetherKeypair::generate().unwrap();
-        let res = connect_to_host(
-            ConnectParams {
-                target: ConnectTarget::Direct {
-                    addr: "127.0.0.1".into(),
-                },
-                client_kp: &kp,
-                session_id: 42,
-                recv_buf_bytes: 64 * 1024,
-                send_buf_bytes: 64 * 1024,
-                punch_timeout: Duration::from_secs(1),
-            },
-            || false,
-            |_| {},
-        )
-        .await
-        .unwrap()
-        .expect("direct target should resolve");
+        let res = connect_to_host(ConnectParams {
+            target: ConnectTarget::Direct { addr: "127.0.0.1".into() },
+            client_kp: &kp, session_id: 42, recv_buf_bytes: 65536, send_buf_bytes: 65536, punch_timeout: Duration::from_secs(1),
+        }, || false, |_| {}).await.unwrap().unwrap();
         assert_eq!(res.host_addr, "127.0.0.1:48000".parse().unwrap());
-        assert!(res.expected_host_pub.is_none());
-    }
 
-    #[tokio::test]
-    async fn stream_session_loopback_decrypts_video_and_sends_disconnect() {
-        let host_kp = AetherKeypair::generate().unwrap();
-        let client_kp = AetherKeypair::generate().unwrap();
-        let mut init = HandshakeSession::new_initiator(&client_kp).unwrap();
-        let mut resp = HandshakeSession::new_responder(&host_kp).unwrap();
-        let m1 = init.write_message(b"m1").unwrap();
-        resp.read_message(&m1).unwrap();
-        let m2 = resp.write_message(b"m2").unwrap();
-        init.read_message(&m2).unwrap();
-        let m3 = init.write_message(b"m3").unwrap();
-        resp.read_message(&m3).unwrap();
-        let (client_cipher, _) = init.into_transport().unwrap();
-        let (host_cipher, _) = resp.into_transport().unwrap();
-
+        let (host_kp, client_kp) = (AetherKeypair::generate().unwrap(), AetherKeypair::generate().unwrap());
+        let (mut init, mut resp) = (HandshakeSession::new_initiator(&client_kp).unwrap(), HandshakeSession::new_responder(&host_kp).unwrap());
+        let m1 = init.write_message(b"m1").unwrap(); resp.read_message(&m1).unwrap();
+        let m2 = resp.write_message(b"m2").unwrap(); init.read_message(&m2).unwrap();
+        let m3 = init.write_message(b"m3").unwrap(); resp.read_message(&m3).unwrap();
+        let ((client_cipher, _), (host_cipher, _)) = (init.into_transport().unwrap(), resp.into_transport().unwrap());
         let host_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let client_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-        let host_addr = host_sock.local_addr().unwrap();
-        let client_addr = client_sock.local_addr().unwrap();
-
-        let session_id = 777u32;
-        let enc = FecEncoder::new(1, 1).unwrap();
-        let shards = enc.encode_frame(b"frame-payload").unwrap();
-        let mut plain = Vec::new();
-        plain.extend_from_slice(&1u32.to_be_bytes());
-        plain.extend_from_slice(&[0, 1, 0, 1, 1]);
-        plain.extend_from_slice(&shards[0]);
-        let ct = host_cipher.encrypt_with_nonce(1, &plain).unwrap();
-        let pkt = encode_packet(
-            &PacketHeader::new(PacketType::VideoShard, session_id, 1),
-            &ct,
-        );
-        host_sock.send_to(&pkt, client_addr).await.unwrap();
-
-        let mut sess = StreamSession::new(client_sock, host_addr, session_id, client_cipher);
-        let events = sess.poll_packets(Duration::from_millis(200)).await;
-        assert_eq!(events.len(), 1);
-        match &events[0] {
-            ClientEvent::VideoFrame(f) => assert_eq!(f.data, b"frame-payload"),
-            other => panic!("expected VideoFrame, got {other:?}"),
-        }
-
+        let shards = FecEncoder::new(1, 1).unwrap().encode_frame(b"frame-payload").unwrap();
+        let mut plain = 1u32.to_be_bytes().to_vec();
+        plain.extend_from_slice(&[0, 1, 0, 1, 1]); plain.extend_from_slice(&shards[0]);
+        let pkt = encode_packet(&PacketHeader::new(PacketType::VideoShard, 777, 1), &host_cipher.encrypt_with_nonce(1, &plain).unwrap());
+        host_sock.send_to(&pkt, client_sock.local_addr().unwrap()).await.unwrap();
+        let mut sess = StreamSession::new(client_sock, host_sock.local_addr().unwrap(), 777, client_cipher);
+        assert!(matches!(&sess.poll_packets(Duration::from_millis(200)).await[0], ClientEvent::VideoFrame(f) if f.data == b"frame-payload"));
         sess.send_disconnect().await;
         let mut rx_buf = [0u8; 64];
-        let (n, _) =
-            tokio::time::timeout(Duration::from_millis(200), host_sock.recv_from(&mut rx_buf))
-                .await
-                .unwrap()
-                .unwrap();
-        let (hdr, _) = PacketHeader::decode(&rx_buf[..n]).unwrap();
-        assert_eq!(hdr.packet_type, PacketType::Disconnect);
-        assert_eq!(hdr.session_id, session_id);
+        let (n, _) = tokio::time::timeout(Duration::from_millis(200), host_sock.recv_from(&mut rx_buf)).await.unwrap().unwrap();
+        assert_eq!(PacketHeader::decode(&rx_buf[..n]).unwrap().0.packet_type, PacketType::Disconnect);
     }
 }

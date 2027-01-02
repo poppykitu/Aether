@@ -10,12 +10,13 @@ members = [
     "crates/aether-win-native",
     "crates/aether-mac-native",
     "crates/aether-android-jni",
+    "crates/aether-ios-ffi",
     "crates/aether-setup",
     "apps/aether-windows/src-tauri",
 ]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 

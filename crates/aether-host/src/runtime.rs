@@ -16,7 +16,7 @@ use aether_nat::stun::is_stun_binding_response;
 use aether_nat::tune_low_latency_udp_socket;
 #[cfg(target_os = "windows")]
 use aether_proto::{
-    encode_packet, AetherKeypair, PacketHeader, PacketType,
+    encode_packet, PacketHeader, PacketType,
 };
 use aether_proto::{HostCommand, HostConfig, HostEvent};
 #[cfg(target_os = "windows")]
@@ -105,7 +105,7 @@ pub async fn run_host(
         InputInjector::init()
             .map_err(|rc| anyhow::anyhow!("aether_input_init failed (rc={rc})"))?,
     );
-    let host_kp = AetherKeypair::generate()?;
+    let host_kp = crate::keypair_store::load_or_create_host_keypair(opts.config_path.as_deref())?;
     let host_pub_b64 = B64.encode(&host_kp.public);
     let (stun_bcast_tx, _) = tokio::sync::broadcast::channel::<Vec<u8>>(32);
     let pending_auths: PendingAuthMap = Arc::new(Mutex::new(HashMap::new()));

@@ -52,32 +52,22 @@ jobs:
       - name: Upload Windows EXE artifact
         uses: actions/upload-artifact@v4
         with:
-          name: aether-windows-exes
+          name: aether-windows-setup
           path: |
             target/release/bundle/Aether-Setup.exe
-            target/release/aether-windows.exe
-            target/release/aether-client.exe
-            target/release/aether-host.exe
 
-      - name: Upload Windows EXE assets to Release
+      - name: Upload Windows Setup asset to Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          $assets = @(
-            "target/release/bundle/Aether-Setup.exe",
-            "target/release/aether-windows.exe",
-            "target/release/aether-client.exe",
-            "target/release/aether-host.exe"
-          )
-          foreach ($file in $assets) {
-            if (-not (Test-Path $file)) {
-              throw "Expected build artifact missing: $file"
-            }
+          $asset = "target/release/bundle/Aether-Setup.exe"
+          if (-not (Test-Path $asset)) {
+            throw "Expected build artifact missing: $asset"
           }
-          gh release upload "$env:TAG" @assets --clobber
+          gh release upload "$env:TAG" "$asset" --clobber
           if ($LASTEXITCODE -ne 0) {
             throw "gh release upload failed with exit code $LASTEXITCODE"
           }
-          Write-Host "Uploaded Windows EXE assets to release $env:TAG"
+          Write-Host "Uploaded $asset to release $env:TAG"

@@ -144,9 +144,13 @@ where
             .await?;
             on_log(&format!("Waiting ConnectAnswer from {target_device_id}..."));
 
+            let answer_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
             let (remote_cands, remote_profile_opt, host_pub_b64) = loop {
                 if should_stop() {
                     return Ok(None);
+                }
+                if tokio::time::Instant::now() >= answer_deadline {
+                    anyhow::bail!("Timed out waiting ConnectAnswer from {target_device_id} (15s)");
                 }
                 match tokio::time::timeout(Duration::from_millis(100), sig.recv()).await {
                     Ok(Ok(SignalMsg::ConnectAnswer {
