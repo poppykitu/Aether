@@ -83,6 +83,7 @@ pub async fn perform_host_handshake(
             is_primary: d.is_primary,
         })
         .collect();
+    negotiated.supports_hot_display_switch = true;
     info!("Negotiated stream config: {negotiated:?}");
 
     let m2 = hs.write_message(&serde_json::to_vec(&negotiated)?)?;

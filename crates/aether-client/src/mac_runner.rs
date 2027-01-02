@@ -79,7 +79,7 @@ async fn worker_loop(mut cfg: ClientConfig, ui_tx: mpsc::SyncSender<UiCommand>) 
                     cfg.window_title
                 )));
                 attempt = 1;
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                tokio::time::sleep(Duration::from_millis(1500)).await;
             }
             Ok(PumpExit::Lost) if attempt < max_attempts => {
                 let delay = Duration::from_secs((attempt as u64 * 2).min(6));
@@ -216,9 +216,11 @@ async fn worker_once(
             is_primary: d.is_primary,
         })
         .collect();
-    let supports_hot_display_switch = !displays.is_empty();
+    let supports_hot_display_switch = negotiated.supports_hot_display_switch;
     if supports_hot_display_switch {
-        info!("Host reported {} physical display(s)", displays.len());
+        info!("Host reported {} physical display(s) (hot-switch supported)", displays.len());
+    } else if !displays.is_empty() {
+        info!("Host reported {} physical display(s) (legacy Host — will renegotiate to switch)", displays.len());
     }
     let _ = ui_tx.send(UiCommand::SetDisplays(displays));
     sync_ui_settings(ui_tx, settings);

@@ -84,6 +84,10 @@ pub struct NegotiatedStreamConfig {
     /// Physical monitors reported by the Host during handshake (backward-compatible empty default).
     #[serde(default)]
     pub available_displays: Vec<HostDisplayInfo>,
+    /// True when the Host understands in-session `DisplaySwitchCmd` packets inside `Feedback`.
+    /// Defaults to `false` so older Hosts safely fall back to renegotiation.
+    #[serde(default)]
+    pub supports_hot_display_switch: bool,
 }
 
 /// Computes a balanced maximum bitrate budget (kbps) for the given codec, resolution, and FPS.
@@ -143,6 +147,7 @@ pub fn negotiate_stream_config(
             .min(max_bitrate_kbps),
         max_bitrate_kbps,
         available_displays: Vec::new(),
+        supports_hot_display_switch: false,
     }
 }
 
@@ -176,4 +181,45 @@ pub struct StreamConfig {
     pub fec_data_shards: u8,
     pub fec_parity_shards: u8,
     pub display_mode: DisplayMode,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negotiated_config_defaults_hot_switch_false_for_legacy_host() {
+        let legacy_json = r#"{
+            "codec": "Hevc",
+            "chroma": "Yuv420",
+            "bit_depth": 10,
+            "hdr": false,
+            "intra_refresh": true,
+            "rfi_enabled": true,
+            "initial_bitrate_kbps": 10000,
+            "max_bitrate_kbps": 20000,
+            "available_displays": [{"output_index": 0, "name": "\\\\.\\DISPLAY1", "width": 2560, "height": 1440, "is_primary": true}]
+        }"#;
+        let parsed: NegotiatedStreamConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.available_displays.len(), 1);
+        assert!(!parsed.supports_hot_display_switch);
+    }
+
+    #[test]
+    fn negotiated_config_preserves_hot_switch_true() {
+        let modern_json = r#"{
+            "codec": "Hevc",
+            "chroma": "Yuv420",
+            "bit_depth": 10,
+            "hdr": false,
+            "intra_refresh": true,
+            "rfi_enabled": true,
+            "initial_bitrate_kbps": 10000,
+            "max_bitrate_kbps": 20000,
+            "available_displays": [],
+            "supports_hot_display_switch": true
+        }"#;
+        let parsed: NegotiatedStreamConfig = serde_json::from_str(modern_json).unwrap();
+        assert!(parsed.supports_hot_display_switch);
+    }
 }

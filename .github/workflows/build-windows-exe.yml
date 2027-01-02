@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "GitHub Release tag to attach Windows EXE assets to"
-        required: true
-        default: "v0.1.0-macos.1"
+        description: "GitHub Release tag to attach Aether-Setup.exe to (leave blank for artifact-only test build)"
+        required: false
+        default: ""
   push:
     tags:
       - "v*"
@@ -57,6 +57,7 @@ jobs:
             target/release/bundle/Aether-Setup.exe
 
       - name: Upload Windows Setup asset to Release
+        if: github.event_name == 'push' || inputs.release_tag != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

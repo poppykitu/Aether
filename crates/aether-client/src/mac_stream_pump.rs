@@ -146,6 +146,8 @@ pub(crate) async fn handle_menu_action(
         MenuOutcome::Renegotiate => {
             info!("Menu Bar requested stream renegotiation");
             session.send_disconnect().await;
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            session.send_disconnect().await;
             Some(PumpExit::Renegotiate)
         }
         MenuOutcome::SwitchDisplay(target) => {
@@ -154,7 +156,9 @@ pub(crate) async fn handle_menu_action(
                 session.send_display_switch(target).await;
                 None
             } else {
-                info!("Host lacks display list; falling back to renegotiation for display {target}");
+                info!("Host lacks hot display switch support; falling back to renegotiation for display {target}");
+                session.send_disconnect().await;
+                tokio::time::sleep(Duration::from_millis(80)).await;
                 session.send_disconnect().await;
                 Some(PumpExit::Renegotiate)
             }
@@ -238,3 +242,7 @@ pub(crate) fn copy_recent_log_to_clipboard() {
     let ok = clipboard_set_text(&snippet);
     info!("Copied {} log lines to clipboard (ok={ok})", lines.len() - start);
 }
+
+#[cfg(test)]
+#[path = "mac_stream_pump_tests.rs"]
+mod tests;

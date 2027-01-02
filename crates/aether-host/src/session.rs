@@ -181,8 +181,13 @@ pub async fn run_session(
         }
         if let Some(target_disp) = pending_display_switch.take() {
             if capture_pool.switch_to(target_disp, &vdd, &vdd_spec, cfg_snapshot.stream_settings.privacy_blank_monitors, &injector) {
+                encoder = None;
+                encoder_device_key = None;
                 force_idr_pending = true;
                 last_cursor_gen = 0;
+                info!("Display switch complete: target={target_disp} -> active={}", capture_pool.active_output_idx());
+            } else {
+                warn!("Display switch unchanged: target={target_disp}, keeping active={}", capture_pool.active_output_idx());
             }
         }
         if start.elapsed().as_millis() as u64 - last_client_rx_ms.load(Ordering::Relaxed) >= 6_000 {
