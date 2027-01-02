@@ -5,6 +5,7 @@ import type {
   InvitePermissionsPayload,
   NetworkProbeResult,
   UiStateSnapshot,
+  UpdateInfo,
   UpdateSettingsPayload,
 } from "../types/aether";
 
@@ -44,6 +45,15 @@ export const aetherApi = {
   clearLogs: () => invoke<void>("clear_logs"),
   getLogFilePath: () => invoke<string | null>("get_log_file_path"),
   openLogFile: () => invoke<void>("open_log_file"),
+  getAppVersion: () => invoke<string>("get_app_version"),
+  checkForUpdate: () => invoke<UpdateInfo>("check_for_update"),
+  downloadAndInstallUpdate: (info: UpdateInfo) =>
+    invoke<string>("download_and_install_update", {
+      assetUrl: info.asset_url,
+      assetName: info.asset_name,
+      assetSize: info.asset_size,
+      assetSha256: info.asset_sha256,
+    }),
   onStateUpdated: (cb: (snap: UiStateSnapshot) => void): Promise<UnlistenFn> =>
     listen<UiStateSnapshot>(STATE_EVENT, (event) => cb(event.payload)),
 };

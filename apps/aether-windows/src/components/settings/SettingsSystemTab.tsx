@@ -5,6 +5,7 @@ import type { UiStateSnapshot, UpdateSettingsPayload } from "../../types/aether"
 import { Switch } from "../UiPrimitives";
 import { MacCapabilitiesCard } from "./MacCapabilitiesCard";
 import { WindowsServiceRows } from "./WindowsServiceRows";
+import { AppUpdateRow } from "./AppUpdateRow";
 import { viewTransitionVariants } from "../../lib/motion";
 import { isMacOS, osLabel } from "../../lib/platform";
 
@@ -78,6 +79,8 @@ export const SettingsSystemTab: React.FC<SettingsSystemTabProps> = ({
             ariaLabel="Thu gọn khi đóng cửa sổ"
           />
         </div>
+
+        <AppUpdateRow />
       </div>
 
       <div className="rounded-2xl bg-[#13151B] border border-white/[0.06] p-6 space-y-4">

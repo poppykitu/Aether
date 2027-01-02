@@ -82,6 +82,9 @@ pub fn run() {
             commands::clear_logs,
             commands::open_log_file,
             commands::get_log_file_path,
+            commands::get_app_version,
+            commands::check_for_update,
+            commands::download_and_install_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Aether Tauri v2 application")

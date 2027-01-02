@@ -6,7 +6,7 @@ IOS_DIR="$ROOT_DIR/apps/aether-ios"
 export PATH="$HOME/.cargo/bin:$PATH"
 
 VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$ROOT_DIR/Cargo.toml" | head -n 1)"
-VERSION="${VERSION:-0.2.0}"
+VERSION="${VERSION:-0.2.1}"
 BUILD_NUM="$(date +%Y%m%d%H)"
 MIN_IOS="16.0"
 

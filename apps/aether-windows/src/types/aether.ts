@@ -157,6 +157,19 @@ export interface UpdateSettingsPayload {
   device_mode?: DeviceMode;
 }
 
+export interface UpdateInfo {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  release_notes: string;
+  asset_name: string | null;
+  asset_url: string | null;
+  asset_size: number;
+  asset_sha256: string | null;
+  published_at: string | null;
+}
+
 export const QUALITY_PRESET_BITRATE_KBPS: Record<Exclude<QualityPreset, "auto" | "custom">, number> = {
   low: 8_000,
   balanced: 20_000,

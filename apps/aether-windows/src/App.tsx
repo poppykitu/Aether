@@ -24,6 +24,7 @@ import { LanPinModal } from "./components/LanPinModal";
 import { InviteModal } from "./components/InviteModal";
 import { ApprovalModal } from "./components/ApprovalModal";
 import { ConnectInviteModal } from "./components/ConnectInviteModal";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { SettingsView } from "./components/SettingsView";
 import { CoopInvitesView } from "./components/CoopInvitesView";
 import { EASE_SMOOTH, viewTransitionVariants } from "./lib/motion";
@@ -264,6 +265,7 @@ export const App: React.FC = () => {
         <InviteModal open={inviteModalOpen} inviteCode={state.last_invite_code} invites={state.invites} onCreateInvite={(p: InvitePermissionsPayload) => aetherApi.createInvite(p).then(() => aetherApi.listInvites()).then(() => pushToast("Đã tạo mã mời mới")).catch((e) => pushToast(String(e)))} onRevokeInvite={(c) => aetherApi.revokeInvite(c).then(() => aetherApi.listInvites()).then(() => pushToast(`Đã thu hồi mã ${c}`)).catch((e) => pushToast(String(e)))} onClose={() => setInviteModalOpen(false)} />
         <ConnectInviteModal open={connectInviteOpen} onClose={() => setConnectInviteOpen(false)} onConnect={(h, c) => aetherApi.connectDevice(h, h, c).then(() => pushToast(`Đang kết nối bằng mã mời tới ${h}`)).catch((e) => pushToast(String(e)))} />
         <ApprovalModal approval={state.pending_approval} onRespond={(id, a, r) => aetherApi.respondApproval(id, a, r)} />
+        <UpdateBanner onToast={pushToast} />
         <SystemOnboardingModal
           open={!isMacOS && !state.onboarding_system_prompted && !state.service_running}
           busy={onboardingBusy} error={onboardingError}
